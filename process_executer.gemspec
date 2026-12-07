@@ -32,10 +32,17 @@ Gem::Specification.new do |spec|
   spec.metadata['changelog_uri'] = "https://rubydoc.info/gems/#{spec.name}/#{spec.version}/file/CHANGELOG.md"
 
   # Specify which files should be added to the gem when it is released.
-  # The `git ls-files -z` loads the files in the RubyGem that have been added into git.
-  spec.files = Dir.chdir(__dir__) do
-    `git ls-files -z lib CHANGELOG.md LICENSE.txt README.md`.split("\x0")
-  end
+  #
+  # This is an allowlist: the tracked files under lib/, the README, and what
+  # rubydoc.info needs to build the published docs from the gem. That is .yardopts
+  # and the extra files it names, which are its arguments after a "-".
+  #
+  # The documents are listed directly, not through `git ls-files`, so `gem build`
+  # fails when one is missing. `git ls-files` skips a path that matches nothing.
+  yard_extra_files = File.read(File.join(__dir__, '.yardopts')).split.drop_while { |arg| arg != '-' }.grep_v('-')
+
+  spec.files = Dir.chdir(__dir__) { `git ls-files -z lib`.split("\x0") } +
+               ['.yardopts', 'README.md', *yard_extra_files]
   spec.bindir = 'exe'
   spec.executables = spec.files.grep(%r{\Aexe/}) { |f| File.basename(f) }
   spec.require_paths = ['lib']
