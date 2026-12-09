@@ -1,27 +1,6 @@
 # frozen_string_literal: true
 
-# The default task
-
-desc 'Run the same tasks that the CI build will run'
-
-if RUBY_PLATFORM == 'java'
-  task default: %w[spec rubocop bundle:audit build]
-elsif RUBY_ENGINE == 'truffleruby'
-  # RuboCop raises internal errors when run on TruffleRuby, so skip it there
-  task default: %w[spec yard bundle:audit build]
-else
-  task default: %w[spec rubocop yard bundle:audit build]
-end
-
-# Bundler Audit
-
-require 'bundler/audit/task'
-Bundler::Audit::Task.new
-
-# Bundler Gem Build
-
 require 'bundler'
-require 'bundler/gem_tasks'
 
 begin
   Bundler.setup(:default, :development)
@@ -31,62 +10,17 @@ rescue Bundler::BundlerError => e
   exit e.status_code
 end
 
-# Make it so that calling `rake release` just calls `rake release:rubygems_push` to
-# avoid creating and pushing a new tag.
+require 'rake/clean'
 
-Rake::Task['release'].clear
-desc 'Customized release task to avoid creating a new tag'
-task release: 'release:rubygem_push'
+# Load all .rake files from tasks and its subdirectories.
+Dir.glob('tasks/**/*.rake').each { |r| load r }
 
-CLEAN << 'pkg'
-CLOBBER << 'Gemfile.lock'
+default_tasks = %w[spec]
+# RuboCop raises internal errors when run on TruffleRuby, so skip it there
+default_tasks << 'rubocop' unless RUBY_ENGINE == 'truffleruby'
+# tasks/yard.rake defines the yard task only where YARD is installed
+default_tasks << 'yard' if Rake::Task.task_defined?(:yard)
+default_tasks += %w[bundle:audit build]
 
-# RSpec
-
-require 'rspec/core/rake_task'
-
-RSpec::Core::RakeTask.new
-
-CLEAN << 'coverage'
-CLEAN << '.rspec_status'
-CLEAN << 'rspec-report.xml'
-
-# Rubocop
-
-require 'rubocop/rake_task'
-
-RuboCop::RakeTask.new
-
-# YARD
-
-unless RUBY_PLATFORM == 'java'
-  # yard:build
-
-  require 'yard'
-
-  YARD::Rake::YardocTask.new('yard:build') do |t|
-    t.files = %w[lib/**/*.rb]
-    t.stats_options = ['--list-undoc']
-  end
-
-  CLEAN << '.yardoc'
-  CLEAN << 'doc'
-
-  # yard:audit
-
-  desc 'Run yardstick to show missing YARD doc elements'
-  task :'yard:audit' do
-    sh "yardstick 'lib/**/*.rb'"
-  end
-
-  # yard:coverage
-
-  require 'yardstick/rake/verify'
-
-  Yardstick::Rake::Verify.new(:'yard:coverage') do |verify|
-    verify.threshold = 100
-    verify.require_exact_threshold = false
-  end
-
-  task yard: %i[yard:build yard:audit yard:coverage]
-end
+desc 'Run the same tasks that the CI build will run'
+task default: default_tasks

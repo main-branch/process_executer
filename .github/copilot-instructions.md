@@ -443,7 +443,7 @@ Located in `process_executer.gemspec`:
 
 ### Rake Configuration
 
-Located in `Rakefile`:
+Located in `Rakefile`, which loads the task files in `tasks/`:
 
 - Default task runs RSpec tests
 - SimpleCov for coverage tracking
