@@ -445,9 +445,12 @@ Located in `process_executer.gemspec`:
 
 Located in `Rakefile`, which loads the task files in `tasks/`:
 
-- Default task runs RSpec tests
+- Default task runs every check the CI jobs run: RSpec tests, Rubocop, the workflow
+  lint, YARD, the dependency audit, and the checks of the built gem
 - SimpleCov for coverage tracking
 - Rubocop for linting
+- `lint:actions` lints `.github/workflows/` with actionlint and shellcheck, which are
+  not gems and must be installed separately
 - YARD for documentation generation
 
 ## Error Handling

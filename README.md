@@ -334,6 +334,13 @@ Clone the repo, run `bin/setup` to install dependencies, and then run `rake spec
 run the tests. You can also run `bin/console` for an interactive prompt that will
 allow you to experiment.
 
+Run `rake` with no arguments to run every check the CI jobs run: the tests, RuboCop,
+the workflow lint, YARD, the dependency audit, and the checks of the built gem. The
+workflow lint needs two tools that are not gems,
+[actionlint](https://github.com/rhysd/actionlint/blob/main/docs/install.md) and
+[shellcheck](https://github.com/koalaman/shellcheck#installing). `rake` stops with an
+install hint when either is missing, and `bin/setup` says so ahead of time.
+
 To install this gem onto your local machine, run `bundle exec rake install`.
 
 ### Commit message guidelines

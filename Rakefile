@@ -18,11 +18,14 @@ Dir.glob('tasks/**/*.rake').each { |r| load r }
 default_tasks = %w[spec]
 # RuboCop raises internal errors when run on TruffleRuby, so skip it there
 default_tasks << 'rubocop' unless RUBY_ENGINE == 'truffleruby'
+# actionlint and shellcheck are not gems, so this aborts with an install hint where
+# either is missing
+default_tasks << 'lint:actions'
 # tasks/yard.rake defines the yard task only where YARD is installed
 default_tasks << 'yard' if Rake::Task.task_defined?(:yard)
 default_tasks += %w[bundle:audit build test:gem]
 # tasks/test_gem.rake defines test:gem_docs only on MRI
 default_tasks << 'test:gem_docs' if Rake::Task.task_defined?('test:gem_docs')
 
-desc 'Run the same tasks that the CI build will run'
+desc 'Run every task the CI jobs run between them'
 task default: default_tasks
