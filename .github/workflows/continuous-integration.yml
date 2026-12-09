@@ -15,8 +15,80 @@ env:
 #  - Ubuntu: MRI (3.1, 3.4, 4.0), JRuby (9.4), JRuby (10.0)
 #  - Ubuntu 24.04: TruffleRuby (24)
 #  - Windows: MRI (3.1)
+#
+# The jobs between them run every task in the default rake task. Run them all
+# locally with:
+#
+#     bundle exec rake
 
 jobs:
+  # RuboCop, YARD, the dependency audit, the check of the packaged docs and the
+  # workflow lint give the same answer on every Ruby, so they run once here and not on
+  # every entry of the build matrix below. Each is its own step so that one failing
+  # does not hide the results of the others in the log.
+  #
+  # This runs on Ruby 3.4, not the newest Ruby in the matrix. It is a check the branch
+  # ruleset requires, so it is kept away from breakage in a new Ruby's patch releases
+  # that has nothing to do with a pull request. Deprecations in the newest Ruby still
+  # show up in the matrix, which runs the specs on it. It has to be MRI, since YARD is
+  # not a development dependency on JRuby.
+  lint:
+    name: Lint and Docs
+
+    # Skip this job if triggered by a release PR
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'release-please--'))
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Initialize Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      - name: Run RuboCop
+        run: bundle exec rake rubocop
+
+      - name: Build and Check the Docs
+        if: ${{ !cancelled() }}
+        run: bundle exec rake yard
+
+      - name: Audit the Dependencies
+        if: ${{ !cancelled() }}
+        run: bundle exec rake bundle:audit
+
+      - name: Build the Docs from the Built Gem
+        if: ${{ !cancelled() }}
+        run: bundle exec rake test:gem_docs
+
+      # Lint the workflow files with actionlint. Run the same check locally with:
+      #
+      #     bundle exec rake lint:actions
+      #
+      # The runner has shellcheck, which actionlint uses to lint the shell in `run:`
+      # steps.
+      #
+      # The action downloads the newest actionlint release, which is its default. No
+      # config file here can fall behind a release, so the only cost of tracking the
+      # newest one is that a release which adds a check can fail this job until the
+      # workflow it flagged is fixed. That is cheaper than a pinned checker that goes
+      # out of date unnoticed. To unblock an unrelated PR, pin an exact release with
+      # the `version` input and open an issue to remove the pin. The action does not
+      # verify the download against the release's checksums. pyflakes is off because no
+      # workflow here has a Python step.
+      - name: Lint GitHub Actions Workflows
+        if: ${{ !cancelled() }}
+        uses: raven-actions/actionlint@v2
+        with:
+          pyflakes: false
+        timeout-minutes: 5
+
   build:
     name: Ruby ${{ matrix.ruby }} on ${{ matrix.operating-system }}
 
@@ -64,5 +136,11 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
 
-      - name: Run rake
-        run: bundle exec rake
+      # Specs and the install check only: these are the two whose result depends on
+      # the Ruby and the operating system. The Lint and Docs job above runs the rest
+      # once. `test:gem` builds the gem first, so the gem is still built on every entry.
+      - name: Run Specs
+        run: bundle exec rake spec
+
+      - name: Install the Built Gem and Run It
+        run: bundle exec rake test:gem

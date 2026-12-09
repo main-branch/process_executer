@@ -61,5 +61,11 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
 
-      - name: Run rake
-        run: bundle exec rake
+      # The same two steps as the build matrix in continuous-integration.yml. The
+      # default rake task also runs the linters, which need tools these runners do
+      # not all have.
+      - name: Run Specs
+        run: bundle exec rake spec
+
+      - name: Install the Built Gem and Run It
+        run: bundle exec rake test:gem
