@@ -13,3 +13,12 @@ else
   echo "npm is not installed"
   echo "Install npm then re-run this script to enable the conventional commit git hook."
 fi
+
+# `rake` runs lint:actions, which needs these two tools. Neither is a gem, so
+# `bundle install` cannot supply them.
+for tool in actionlint shellcheck; do
+  if ! [ -x "$(command -v "$tool")" ]; then
+    echo "$tool is not installed"
+    echo "Install $tool to run \`rake\` and \`rake lint:actions\`."
+  fi
+done
