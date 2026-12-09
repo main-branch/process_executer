@@ -5,6 +5,23 @@ All notable changes to the process_executer gem will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.4](https://github.com/main-branch/process_executer/compare/v4.1.3...v4.1.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* Declare logger as a runtime dependency ([062f1a3](https://github.com/main-branch/process_executer/commit/062f1a3fb39cb2ea96f2fc405812ff87ec5bc84e))
+
+
+### Other Changes
+
+* Add a task that builds the docs from the built gem ([8920ebb](https://github.com/main-branch/process_executer/commit/8920ebb05fdceeeb6d6a8fbead3d12bf5b7a306c))
+* Add a task that installs the built gem and runs a command through it ([c6537fa](https://github.com/main-branch/process_executer/commit/c6537faf95ba9ddde386f3c37ec8bb21490cd07c))
+* Keep .yardopts and the files it names in the gem ([f963d1d](https://github.com/main-branch/process_executer/commit/f963d1dad283790e9c8155cf77a0a8447817dd88))
+* List the gem's documents in the gemspec instead of reading .yardopts ([449aac4](https://github.com/main-branch/process_executer/commit/449aac4000e231aebfeb1a6b0731d43863cc7881))
+* Move the Rakefile's tasks into tasks/ ([a2012f2](https://github.com/main-branch/process_executer/commit/a2012f2d4a994337e3b1d92c99113ee44585f72d))
+* Package only runtime files in the gem ([6f055b4](https://github.com/main-branch/process_executer/commit/6f055b44c11ddbb5be9f466e56895d4e83d6b3d9))
+
 ## [4.1.3](https://github.com/main-branch/process_executer/compare/v4.1.2...v4.1.3) (2026-11-16)
 
 
