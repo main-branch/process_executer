@@ -3,5 +3,5 @@
 module ProcessExecuter
   # The current Gem version
   # @return [String]
-  VERSION = '4.1.3'
+  VERSION = '4.1.4'
 end
