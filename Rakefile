@@ -20,7 +20,7 @@ default_tasks = %w[spec]
 default_tasks << 'rubocop' unless RUBY_ENGINE == 'truffleruby'
 # tasks/yard.rake defines the yard task only where YARD is installed
 default_tasks << 'yard' if Rake::Task.task_defined?(:yard)
-default_tasks += %w[bundle:audit build]
+default_tasks += %w[bundle:audit build test:gem]
 
 desc 'Run the same tasks that the CI build will run'
 task default: default_tasks
