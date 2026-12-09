@@ -1,10 +1,23 @@
 # frozen_string_literal: true
 
-require_relative 'lib/process_executer/version'
+# Read the version out of lib/process_executer/version.rb instead of requiring it.
+#
+# The Gemfile uses `gemspec`, so Bundler evaluates this file on every `bundle exec`.
+# Requiring the version file here would define ProcessExecuter::VERSION in every
+# spec process before the library loads, which hides a library that does not load
+# the file itself, and would load the file before SimpleCov starts.
+#
+# release-please rewrites the `VERSION = '...'` assignment in place (see
+# `version-file` in release-please-config.json), so matching on it stays correct
+# across releases. The raise stops the build when the match fails, so a nil version
+# never reaches the specification.
+version_file = File.expand_path('lib/process_executer/version.rb', __dir__)
+version = File.read(version_file)[/^\s*VERSION\s*=\s*['"]([^'"]+)['"]/, 1]
+raise "Could not determine ProcessExecuter::VERSION from #{version_file}" if version.nil?
 
 Gem::Specification.new do |spec|
   spec.name = 'process_executer'
-  spec.version = ProcessExecuter::VERSION
+  spec.version = version
   spec.authors = ['James Couball']
   spec.email = ['jcouball@yahoo.com']
 
