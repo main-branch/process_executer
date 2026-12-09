@@ -5,6 +5,19 @@ All notable changes to the process_executer gem will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.5](https://github.com/main-branch/process_executer/compare/v4.1.4...v4.1.5) (2026-12-09)
+
+
+### Bug Fixes
+
+* Define ProcessExecuter::VERSION when the library is required ([3749c53](https://github.com/main-branch/process_executer/commit/3749c537f5d652f10c9aad0bc3779212202dbccd))
+
+
+### Other Changes
+
+* Read the gem version in the gemspec without loading the version file ([154fc31](https://github.com/main-branch/process_executer/commit/154fc31ce0995c3f7560bf916e4ecb167e109529))
+* Show that requiring the library does not define ProcessExecuter::VERSION ([0ff2da2](https://github.com/main-branch/process_executer/commit/0ff2da21bdba356979d023a54daf4ff57a405e14))
+
 ## [4.1.4](https://github.com/main-branch/process_executer/compare/v4.1.3...v4.1.4) (2026-12-09)
 
 
