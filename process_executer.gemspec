@@ -51,6 +51,7 @@ Gem::Specification.new do |spec|
     'Ruby: MRI 3.1 or later, TruffleRuby 24 or later, or JRuby 9.4 or later'
   ]
 
+  spec.add_dependency 'logger', '~> 1.5'
   spec.add_dependency 'track_open_instances', '~> 0.1'
 
   spec.add_development_dependency 'bundler-audit', '~> 0.9'
