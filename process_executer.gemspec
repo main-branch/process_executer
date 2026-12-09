@@ -33,18 +33,15 @@ Gem::Specification.new do |spec|
 
   # Specify which files should be added to the gem when it is released.
   #
-  # This is an allowlist: the tracked files under lib/, the README, and what
-  # rubydoc.info needs to build the published docs from the gem. That is .yardopts
-  # and the extra files it names, which are its arguments after a "-".
+  # This is an allowlist: the tracked files under lib/ and four documents. The
+  # documents are the README and what rubydoc.info needs to build the published docs
+  # from the gem, which is .yardopts and the extra files it names. `rake
+  # test:gem_docs` fails when .yardopts names a file that is not listed here.
   #
   # The documents are listed directly, not through `git ls-files`, so `gem build`
   # fails when one is missing. `git ls-files` skips a path that matches nothing.
-  yard_extra_files = File.read(File.join(__dir__, '.yardopts')).split.drop_while { |arg| arg != '-' }.grep_v('-')
-
   spec.files = Dir.chdir(__dir__) { `git ls-files -z lib`.split("\x0") } +
-               ['.yardopts', 'README.md', *yard_extra_files]
-  spec.bindir = 'exe'
-  spec.executables = spec.files.grep(%r{\Aexe/}) { |f| File.basename(f) }
+               %w[.yardopts CHANGELOG.md LICENSE.txt README.md]
   spec.require_paths = ['lib']
   spec.requirements = [
     'Platform: Mac, Linux, or Windows',
