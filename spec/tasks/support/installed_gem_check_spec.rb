@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 require 'fileutils'
-require 'rubygems/package'
-require 'stringio'
 require 'tempfile'
 require 'tmpdir'
-require 'zlib'
+require_relative '../../support/gem_package_helper'
 require_relative '../../../tasks/support/installed_gem_check'
 
 RSpec.describe InstalledGemCheck do
+  include GemPackageHelper
+
   describe '.run' do
     subject(:result) { described_class.run(gem_file, script, out: out_log, err: err_log) }
 
@@ -37,31 +37,6 @@ RSpec.describe InstalledGemCheck do
       out_log.close!
       err_log.close!
       FileUtils.remove_entry(tmp_dir)
-    end
-
-    # Write a gem package in this process: a tar archive holding the gzipped
-    # specification and a gzipped tar archive of the files. `gem build` would need a
-    # child process, and Gem::Package.build reads the files from the current
-    # directory, which a spec must not change.
-    def write_gem(path, gemspec, files)
-      File.open(path, 'wb') do |io|
-        Gem::Package::TarWriter.new(io) do |package|
-          add_entry(package, 'metadata.gz', Zlib.gzip(gemspec.to_yaml))
-          add_entry(package, 'data.tar.gz', Zlib.gzip(tar_of(files)))
-        end
-      end
-    end
-
-    def tar_of(files)
-      archive = StringIO.new(String.new(encoding: Encoding::BINARY))
-      Gem::Package::TarWriter.new(archive) do |tar|
-        files.each { |name, content| add_entry(tar, name, content) }
-      end
-      archive.string
-    end
-
-    def add_entry(tar, name, content)
-      tar.add_file_simple(name, 0o644, content.bytesize) { |entry| entry.write(content) }
     end
 
     # The LoadError message for a missing feature. Older JRuby releases say "no such
