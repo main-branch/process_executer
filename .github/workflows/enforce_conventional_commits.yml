@@ -14,9 +14,14 @@
       name: Verify Conventional Commits
 
       # Skip this job if this is a release PR
+      # The repository test keeps a PR from a fork from skipping this check by naming
+      # its branch `release-please--anything`. A skipped required check counts as
+      # passing.
       if: >-
         github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'release-please--'))
+        (github.event_name == 'pull_request' &&
+        !(github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'release-please--')))
 
       runs-on: ubuntu-latest
 
