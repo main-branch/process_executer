@@ -451,6 +451,9 @@ Located in `Rakefile`, which loads the task files in `tasks/`:
 - Rubocop for linting
 - `lint:actions` lints `.github/workflows/` with actionlint and shellcheck, which are
   not gems and must be installed separately
+- `lint:markdown-links` checks relative links and heading anchors in the markdown
+  files with lychee (0.24.0 or later), which is not a gem either; it is configured in
+  `.lychee.toml` and does not request external URLs
 - YARD for documentation generation
 
 ## Error Handling
