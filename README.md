@@ -93,10 +93,12 @@ caller's process no worse off than the same failure through `Process.spawn`. Thi
 minimum guarantee: `ProcessExecuter` may leave the caller's process better off.
 
 `ProcessExecuter.run_with_capture` always attaches its own pipes to the command's
-standard output and standard error. `ProcessExecuter.run` does so when the caller
-passes `out:` or `err:`. If spawning fails, the caller's standard output and standard
-error must remain as they were before the call; they must not be left pointing at
-those internal pipes.
+standard output and standard error. `ProcessExecuter.run` does so for each of `out:`
+and `err:` the caller passes, unless the destination is `:close` or a `[:child, fd]`
+redirection. If spawning fails, the caller's standard output and standard error are
+left as they were before the call, and are not left pointing at those internal pipes.
+The known exceptions, which arise only on Windows MRI, are recorded in the comment on
+[`StandardStreamGuard`](lib/process_executer/commands/standard_stream_guard.rb).
 
 Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
 application of this guarantee and records the fix, its test results, and Windows details.

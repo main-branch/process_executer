@@ -130,9 +130,12 @@ The module provides three main methods, each building on the previous:
 
 Keep failures through `ProcessExecuter` no worse for the caller than the same call
 through `Process.spawn`. If spawning fails, leave the caller's stdout and stderr as
-they were before the call, including when `run` or `run_with_capture` attached
-internal pipes. See the [README guarantee](../README.md#failure-behavior) and its first
-application in [issue #204](https://github.com/main-branch/process_executer/issues/204).
+they were before the call, and never leave them pointing at a pipe that `run` or
+`run_with_capture` attached. The known cases where this cannot be done, all on
+Windows MRI, are listed in the comment on `StandardStreamGuard`
+(`lib/process_executer/commands/standard_stream_guard.rb`); do not add to them. See
+the [README guarantee](../README.md#failure-behavior) and its first application in
+[issue #204](https://github.com/main-branch/process_executer/issues/204).
 
 ### Result Objects
 
