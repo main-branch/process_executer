@@ -99,6 +99,29 @@ jobs:
           pyflakes: false
         timeout-minutes: 5
 
+      # Check relative links and heading anchors in the markdown files with lychee,
+      # configured in .lychee.toml. Run the same check locally with:
+      #
+      #     bundle exec rake lint:markdown-links
+      #
+      # `lycheeVersion: latest` tracks the newest lychee release. Without it the action
+      # installs the version its own default names, which changes when the `@v2` tag
+      # moves. .lychee.toml depends on the lychee version (see the note on
+      # `include_fragments` there), so a release that changes a key can fail this step
+      # until the config is fixed. To unblock an unrelated PR, pin `lycheeVersion` to
+      # the last good release and open an issue to remove the pin.
+      #
+      # The action fails when lychee finds no links at all, which the rake task does
+      # not.
+      - name: Check Markdown Links
+        if: ${{ !cancelled() }}
+        uses: lycheeverse/lychee-action@v2
+        with:
+          lycheeVersion: latest
+          args: --config .lychee.toml .
+          fail: true
+        timeout-minutes: 5
+
   build:
     name: Ruby ${{ matrix.ruby }} on ${{ matrix.operating-system }}
 
