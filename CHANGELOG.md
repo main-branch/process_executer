@@ -5,6 +5,20 @@ All notable changes to the process_executer gem will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.6](https://github.com/main-branch/process_executer/compare/v4.1.5...v4.1.6) (2026-12-11)
+
+
+### Other Changes
+
+* Add a lint:actions task that runs actionlint on the workflows ([b02b16b](https://github.com/main-branch/process_executer/commit/b02b16b032f3a27dd81a934d800afdc0b0dde888))
+* Add a lint:markdown-links task that checks markdown links with lychee ([5508dab](https://github.com/main-branch/process_executer/commit/5508dabc2d46dc5011e1036d77e7aea52b5ede5a))
+* Check markdown links in the Lint and Docs job ([612a837](https://github.com/main-branch/process_executer/commit/612a8379b5ac1c940b3f00562bbc896f76871426))
+* Fail the run when a matrix entry fails, and add an All Specs Passed job ([86e34ad](https://github.com/main-branch/process_executer/commit/86e34ad58e191ce9765652b3f6365fca64392d5d))
+* Keep lychee out of vendor/ ([6d82272](https://github.com/main-branch/process_executer/commit/6d822722c95934acb028c151cfc7eb4cf99b9084))
+* Move the release workflow's description into a comment ([71d5e74](https://github.com/main-branch/process_executer/commit/71d5e74a8a7734b7eae24c10740366ca18960984))
+* Run lint and docs once, and only specs and the gem check on each Ruby ([d198809](https://github.com/main-branch/process_executer/commit/d1988097a69458fa96836fe4d9b2ef1e8fac9f48))
+* Skip the conventional commits check only for release PRs from this repository ([3fc83bd](https://github.com/main-branch/process_executer/commit/3fc83bd9a49d39e89fb03ee7ca658ecf0020d3c1))
+
 ## [4.1.5](https://github.com/main-branch/process_executer/compare/v4.1.4...v4.1.5) (2026-12-09)
 
 
