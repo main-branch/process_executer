@@ -33,4 +33,8 @@ hidden = true
 #
 # The pattern is matched against the file's path as lychee walks it, which uses `\` on
 # Windows, so it allows either separator before the name.
-exclude_path = ['(^|[/\\])CHANGELOG\.md$']
+#
+# vendor/ is where the CI job's Ruby setup installs the gems (vendor/bundle), inside
+# the checkout. .gitignore does not list it, so without this lychee checks the gems'
+# own documents.
+exclude_path = ['(^|[/\\])CHANGELOG\.md$', '(^|[/\\])vendor[/\\]']
