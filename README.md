@@ -335,11 +335,18 @@ run the tests. You can also run `bin/console` for an interactive prompt that wil
 allow you to experiment.
 
 Run `rake` with no arguments to run every check the CI jobs run: the tests, RuboCop,
-the workflow lint, YARD, the dependency audit, and the checks of the built gem. The
-workflow lint needs two tools that are not gems,
-[actionlint](https://github.com/rhysd/actionlint/blob/main/docs/install.md) and
-[shellcheck](https://github.com/koalaman/shellcheck#installing). `rake` stops with an
-install hint when either is missing, and `bin/setup` says so ahead of time.
+the workflow lint, the markdown link check, YARD, the dependency audit, and the checks
+of the built gem. Three of the tools it needs are not gems, so `bundle install` cannot
+supply them:
+
+| Tool | Version | Used by |
+| --- | --- | --- |
+| [actionlint](https://github.com/rhysd/actionlint/blob/main/docs/install.md) | any | `rake lint:actions` |
+| [shellcheck](https://github.com/koalaman/shellcheck#installing) | any | `rake lint:actions` |
+| [lychee](https://github.com/lycheeverse/lychee#installation) | 0.24.0 or later | `rake lint:markdown-links` |
+
+`rake` stops with an install hint when one is missing, and `bin/setup` says so ahead of
+time.
 
 To install this gem onto your local machine, run `bundle exec rake install`.
 

@@ -21,6 +21,8 @@ default_tasks << 'rubocop' unless RUBY_ENGINE == 'truffleruby'
 # actionlint and shellcheck are not gems, so this aborts with an install hint where
 # either is missing
 default_tasks << 'lint:actions'
+# lychee is not a gem either, and its task aborts the same way
+default_tasks << 'lint:markdown-links'
 # tasks/yard.rake defines the yard task only where YARD is installed
 default_tasks << 'yard' if Rake::Task.task_defined?(:yard)
 default_tasks += %w[bundle:audit build test:gem]

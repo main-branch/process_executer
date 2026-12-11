@@ -1,0 +1,36 @@
+# Configuration for lychee, the markdown link checker. See https://lychee.cli.rs.
+#
+# `rake lint:markdown-links` and the Lint and Docs job in
+# .github/workflows/continuous-integration.yml both read this file.
+
+# Check only what this repository controls: relative paths into the repository and
+# heading anchors within its documents. Both break without notice when a file moves or
+# a heading is reworded.
+#
+# External URLs are not requested. They fail for reasons unrelated to the commit under
+# test, such as rate limits and outages, and this check is part of a job that blocks
+# merges.
+offline = true
+
+# Check heading anchors as well as file paths.
+#
+# This key depends on the lychee version: it took a boolean before 0.24 and takes one of
+# none, anchor-only, text-only or full from 0.24 on. bin/setup checks for 0.24.0 or
+# later for this reason. If this file stops parsing, check the lychee documentation for
+# the accepted form.
+include_fragments = "anchor-only"
+
+no_progress = true
+
+# Scan dot-directories, so that .github/copilot-instructions.md is checked. Generated
+# trees such as doc/, coverage/, pkg/ and node_modules/ need no exclusion: lychee
+# honors .gitignore, which lists them.
+hidden = true
+
+# release-please writes CHANGELOG.md and nobody edits it by hand, so a failure in it
+# could not be fixed. Its links are all external URLs, which the offline check skips
+# today; the exclusion keeps old entries out of any later check that requests URLs.
+#
+# The pattern is matched against the file's path as lychee walks it, which uses `\` on
+# Windows, so it allows either separator before the name.
+exclude_path = ['(^|[/\\])CHANGELOG\.md$']

@@ -22,3 +22,21 @@ for tool in actionlint shellcheck; do
     echo "Install $tool to run \`rake\` and \`rake lint:actions\`."
   fi
 done
+
+# `rake` also runs lint:markdown-links, which needs lychee. .lychee.toml sets the
+# minimum version: `include_fragments` takes a string from lychee 0.24 on and took a
+# boolean before that, so an older lychee fails with a TOML parse error. Keep this in
+# step with the note on `include_fragments` in .lychee.toml.
+required_lychee_version="0.24.0"
+if ! [ -x "$(command -v lychee)" ]; then
+  echo "lychee is not installed"
+  echo "Install lychee ${required_lychee_version} or later to run \`rake\` and \`rake lint:markdown-links\`."
+else
+  # `lychee --version` prints, for example, "lychee 0.24.2"
+  lychee_version=$(lychee --version | awk '{print $2}')
+  oldest=$(printf '%s\n%s\n' "$required_lychee_version" "$lychee_version" | sort -V | head -n 1)
+  if [ "$oldest" != "$required_lychee_version" ]; then
+    echo "lychee ${lychee_version} is too old"
+    echo "Install lychee ${required_lychee_version} or later: .lychee.toml cannot be read by older releases."
+  fi
+fi
