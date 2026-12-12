@@ -64,7 +64,7 @@ times the guard restored the streams, which the log reports as `restores=`.
 A healthy log has none of these:
 
 | In the log | Meaning |
-|---|---|
+| --- | --- |
 | `NO RESULT` | The script ended without writing its result. The line carries the last two lines of its stderr. |
 | `[process did not exit; stopped after timeout]` | The script hung. For `threads.rb writer leak` this is the freeze in [issue 210](https://github.com/main-branch/process_executer/issues/210). |
 | `streams left broken at iteration=` or `at call=` followed by a number | A call returned with stdout or stderr still pointed at a pipe. `nil` is the healthy value. |
@@ -83,7 +83,7 @@ numbers.
 to stdout and to stderr, a child process's output, and a later `run_with_capture`.
 
 | Case | The call | Expected |
-|---|---|---|
+| --- | --- | --- |
 | `capture_missing_dir_nocheck` | `run_with_capture`, missing `chdir:`, check off | `SpawnError`, cause `Errno::ENOENT`, `restores=1` |
 | `run_stringio_missing_dir_nocheck` | `run` to `StringIO`s, missing `chdir:`, check off | the same |
 | `run_file_missing_dir_nocheck` | `run` with `out:` a file path, missing `chdir:`, check off | the same |
@@ -113,7 +113,7 @@ line. The mix of `SpawnError` and `Interrupted` outcomes varies.
 `threads.rb` runs a failing thread beside a second thread.
 
 | Second thread | Failures | Expected |
-|---|---|---|
+| --- | --- | --- |
 | `writer`: writes lines to stderr | `noleak` (3,000 missing programs) | `restores=0`, no errors in the second thread |
 | `writer` | `leak` (600 leaking failures) | `restores=600`. The writer gets `Errno::EPIPE`, and on Ruby 3.1 to 3.4 also `IOError: stream closed in another thread`, about once per repair. That is documented in `StandardStreamGuard`. |
 | `spawner`: makes successful `run_with_capture` calls | `noleak` | `restores=0`, no errors |
@@ -151,7 +151,7 @@ it did not isolate.
 `outer_timeout.rb` has three cases.
 
 | Case | Expected |
-|---|---|
+| --- | --- |
 | `outer_timeout_during_wait` | Ruby 3.3 and later: `Timeout::Error`, `ping.exe left running=0`. Ruby 3.1 and 3.2: `ping.exe left running=1` and a `ProcessIOError`, which is [issue 209](https://github.com/main-branch/process_executer/issues/209). |
 | `outer_timeout_during_spawn` | `Timeout::Error`, `ping.exe left running=0` |
 | `reentry` | `"inner\""`: an env value's `#to_str` ran a command through the gem from inside the guard's lock |
@@ -166,7 +166,7 @@ thread at a random moment, over 300 calls (150 for `thread_kill`). `launch.rb`
 starts it in a process group of its own so the events reach nothing else.
 
 | Mode | What unwinds the call |
-|---|---|
+| --- | --- |
 | `default_int` | Ruby's default handler raises `Interrupt` |
 | `trap_raise` | a `trap` handler raises |
 | `trap_throw` | a `trap` handler throws |

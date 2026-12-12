@@ -78,7 +78,7 @@ method but with additional options.
 These methods are:
 
 | Method | Description |
-|--------|-------------|
+| --- | --- |
 | `ProcessExecuter.spawn_with_timeout` | Extends [Process.spawn](https://docs.ruby-lang.org/en/3.4/Process.html#method-c-spawn) to run a command and wait (with timeout) for it to finish |
 | `ProcessExecuter.run` | Extends `spawn_with_timeout` with more flexible redirection and other options. |
 | `ProcessExecuter.run_with_capture` | Extends `run` with capture of stdout and stderr |
@@ -224,7 +224,7 @@ This gem will be expected to function correctly on:
 
 It is this project's intent to support the latest version of JRuby on Windows once
 Process.wait and Process.wait2 report subprocess status correctly on that platform
-(tracking: https://github.com/main-branch/process_executer/issues/156).
+(tracking: <https://github.com/main-branch/process_executer/issues/156>).
 
 This repository includes a separate test suite in the `process_spawn_test/` directory.
 The [Process Spawn Test workflow](https://github.com/main-branch/process_executer/actions/workflows/process-spawn-test.yml)
