@@ -222,7 +222,7 @@ You must complete the _entire_ cycle for a checklist item before moving to the n
    - Write a single, focused, failing test or extend an existing test for the current
      checklist item
    - Only write enough of a test to get an expected, failing result (the test should
-     fail for the *right* reason)
+     fail for the _right_ reason)
    - **Execute** the test using the terminal command `bundle exec rspec
      spec/path/to/spec.rb` and **analyze** the output.
    - Confirm it fails with an _expected_ error (e.g., assertion failure or missing
@@ -512,7 +512,7 @@ Always consult these before implementing features:
 - **README.md** - Project overview, usage examples, and getting started
 - **CHANGELOG.md** - Version history, breaking changes, and migration guides
 - **LICENSE.txt** - MIT License
-- Full YARD documentation at https://rubydoc.info/gems/process_executer/
+- Full YARD documentation at <https://rubydoc.info/gems/process_executer/>
 
 ## Code Quality Checklist
 
@@ -687,7 +687,7 @@ open coverage/index.html
 - Review README.md for usage examples and architecture
 - Check CHANGELOG.md for version history and breaking changes
 - Read inline YARD documentation in source code
-- Browse full API docs at https://rubydoc.info/gems/process_executer/
+- Browse full API docs at <https://rubydoc.info/gems/process_executer/>
 - Look at existing specs for testing patterns
 - Check CI configuration in `.github/workflows/` for supported platforms
 

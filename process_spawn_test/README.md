@@ -44,7 +44,8 @@ produces the java-platform `engine-hacks` gem.
 
 ## Running the Tests
 
-There is no Gemfile in `process_spawn_test/`, so bundler walks up to the repo root and uses the main project's Gemfile. From the repository root:
+There is no Gemfile in `process_spawn_test/`, so bundler walks up to the repo root and
+uses the main project's Gemfile. From the repository root:
 
 ```bash
 cd process_spawn_test && bundle exec rspec
@@ -65,9 +66,11 @@ SPAWN_BACKEND=subspawn rspec spec/test_spec.rb
 
 ## GitHub Actions Workflow
 
-The workflow file `.github/workflows/process-spawn-test.yml` can be manually triggered to run these tests on:
-- MRI Ruby and JRuby
-- Ubuntu (Linux) and Windows
-- the `stock` and `subspawn` spawn backends (`subspawn` on JRuby only)
+The workflow file `.github/workflows/process-spawn-test.yml` can be manually triggered
+to run these tests on:
+* MRI Ruby and JRuby
+* Ubuntu (Linux) and Windows
+* the `stock` and `subspawn` spawn backends (`subspawn` on JRuby only)
 
-To run the workflow, go to the Actions tab in GitHub and select "Process.spawn Test" from the workflow list.
+To run the workflow, go to the Actions tab in GitHub and select "Process.spawn Test"
+from the workflow list.
