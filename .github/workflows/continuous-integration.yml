@@ -99,6 +99,24 @@ jobs:
           pyflakes: false
         timeout-minutes: 5
 
+      # Check the style of the markdown files with markdownlint, configured in
+      # .markdownlint.yml. This is the same command as a local run:
+      #
+      #     bundle exec rake lint:markdown
+      #
+      # markdownlint-cli has no official action, so it is installed with npm; the runner
+      # has Node. No version is named, which installs the newest release. A release
+      # that adds a rule can fail this step until the files or .markdownlint.yml are
+      # changed. To unblock an unrelated PR, name the last good version here
+      # (markdownlint-cli@<version>) and open an issue to remove the pin.
+      - name: Install markdownlint
+        if: ${{ !cancelled() }}
+        run: npm install --global markdownlint-cli
+
+      - name: Check Markdown Style
+        if: ${{ !cancelled() }}
+        run: bundle exec rake lint:markdown
+
       # Check relative links and heading anchors in the markdown files with lychee,
       # configured in .lychee.toml. Run the same check locally with:
       #
