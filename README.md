@@ -25,6 +25,7 @@ then click the "Documentation" link.
 - [Table of contents](#table-of-contents)
 - [Usage](#usage)
   - [Key methods](#key-methods)
+  - [Failure behavior](#failure-behavior)
   - [ProcessExecuter::MonitoredPipe](#processexecutermonitoredpipe)
   - [Redirecting stdin](#redirecting-stdin)
   - [Encoding](#encoding)
@@ -84,6 +85,23 @@ These methods are:
 | `ProcessExecuter.run_with_capture` | Extends `run` with capture of stdout and stderr |
 
 See the `ProcessExecuter::Error` class for the error architecture for this module.
+
+### Failure behavior
+
+For the same caller options, a failure through `ProcessExecuter` must leave the
+caller's process no worse off than the same failure through `Process.spawn`. This is a
+minimum guarantee: `ProcessExecuter` may leave the caller's process better off.
+
+`ProcessExecuter.run_with_capture` always attaches its own pipes to the command's
+standard output and standard error. `ProcessExecuter.run` does so for each of `out:`
+and `err:` the caller passes, unless the destination is `:close` or a `[:child, fd]`
+redirection. If spawning fails, the caller's standard output and standard error are
+left as they were before the call, and are not left pointing at those internal pipes.
+The known exceptions, which arise only on Windows MRI, are recorded in the comment on
+[`StandardStreamGuard`](lib/process_executer/commands/standard_stream_guard.rb).
+
+Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
+application of this guarantee and records the fix, its test results, and Windows details.
 
 ### ProcessExecuter::MonitoredPipe
 
