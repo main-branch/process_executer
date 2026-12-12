@@ -23,6 +23,13 @@ for tool in actionlint shellcheck; do
   fi
 done
 
+# `rake` also runs lint:markdown, which needs markdownlint (the markdownlint-cli
+# package).
+if ! [ -x "$(command -v markdownlint)" ]; then
+  echo "markdownlint is not installed"
+  echo "Install markdownlint-cli to run \`rake\` and \`rake lint:markdown\`."
+fi
+
 # `rake` also runs lint:markdown-links, which needs lychee. .lychee.toml sets the
 # minimum version: `include_fragments` takes a string from lychee 0.24 on and took a
 # boolean before that, so an older lychee fails with a TOML parse error. Keep this in
