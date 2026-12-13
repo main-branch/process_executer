@@ -740,7 +740,20 @@ RSpec.describe ProcessExecuter do
         File.write(File.join(dir, 'findings.json'), JSON.generate(findings))
       SCRIPT
 
-      after { FileUtils.remove_entry(tmpdir) }
+      # A scenario that unwinds its call before the wait for the command has
+      # finished leaves the command running, and Windows will not delete a file
+      # the command still has open. Try again until the command has exited.
+      after do
+        attempts = 0
+        begin
+          FileUtils.remove_entry(tmpdir)
+        rescue Errno::EACCES
+          raise if (attempts += 1) > 50
+
+          sleep 0.1
+          retry
+        end
+      end
 
       context 'when chdir: is a missing directory' do
         let(:scenario) { 'missing_chdir' }
