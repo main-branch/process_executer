@@ -374,6 +374,30 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    context 'when the caller is unwound by a throw while waiting for the subprocess' do
+      # A throw is not an exception, so no rescue sees it. Timeout.timeout
+      # with no exception class unwinds its caller this way on Ruby 3.1 and
+      # 3.2, and a signal handler can do it on any Ruby. Process is stubbed so
+      # that this runs on every platform.
+      let(:command) do
+        options = ProcessExecuter::Options::SpawnWithTimeoutOptions.new(timeout_after: 10)
+        ProcessExecuter::Commands::SpawnWithTimeout.new(['exit 0'], options)
+      end
+
+      before do
+        allow(Process).to receive(:spawn).and_return(12_345)
+        allow(Process).to receive(:kill)
+        allow(Process).to receive(:wait2)
+        allow(Timeout).to receive(:timeout) { throw :outer_timeout }
+      end
+
+      it 'should kill and reap the subprocess it isolated' do
+        catch(:outer_timeout) { command.call }
+        expect(Process).to have_received(:kill).with('KILL', -12_345)
+        expect(Process).to have_received(:wait2).with(12_345)
+      end
+    end
+
     context 'when the timeout fires after the subprocess was already reaped' do
       # Simulates the race where Timeout::Error is delivered after Process.wait2
       # has reaped the subprocess but before the timed block returns. The window
@@ -518,6 +542,41 @@ RSpec.describe ProcessExecuter do
       ensure
         # The stubbed KILLs left the subprocess running; TERM passes through
         stop_and_reap(command&.pid, signal: 'TERM')
+      end
+
+      context 'when the wait is unwound by a throw, not an exception' do
+        before do
+          # Stand in for Timeout.timeout on Ruby 3.1 and 3.2, or a signal
+          # handler that throws, unwinding the caller during the wait
+          allow(Timeout).to receive(:timeout) { throw :outer_timeout }
+        end
+
+        it 'should kill and reap a subprocess that was isolated into its own process group' do
+          command = spawn_command
+
+          catch(:outer_timeout) { command.call }
+
+          failure_message = 'expected the isolated subprocess to be killed when the wait was unwound by a throw'
+          expect(process_dead?(command.pid, within: 2)).to eq(true), failure_message
+          # Reaped: waiting on it again reports that there is no such child
+          expect { Process.wait2(command.pid) }.to raise_error(Errno::ECHILD)
+        ensure
+          # Do not leave the subprocess running past this example if it was not killed
+          stop_and_reap(command&.pid)
+        end
+
+        it 'should leave the subprocess alone when the caller made it a group leader with pgroup: true' do
+          command = spawn_command(pgroup: true)
+
+          catch(:outer_timeout) { command.call }
+
+          failure_message = 'expected the subprocess to be left running because its process group ' \
+                            'came from the caller\'s own pgroup: true, not from this class'
+          expect(process_dead?(command.pid, within: 0.25)).to eq(false), failure_message
+        ensure
+          # Do not leave the subprocess running past this example
+          stop_and_reap(command&.pid)
+        end
       end
     end
 
