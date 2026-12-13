@@ -34,6 +34,18 @@ module ProcessExecuter
 
       # Run a command and return the result
       #
+      # When the caller is unwound once the subprocess is running and before
+      # the wait for it has finished, {#kill_and_reap_abandoned_subprocess}
+      # cleans up a subprocess this class isolated into its own process group.
+      # The cleanup is in an `ensure`, not a `rescue`, because the caller can
+      # be unwound by a `throw` as well as by an exception, and no `rescue`
+      # sees a `throw`: `Timeout.timeout` with no exception class unwinds that
+      # way on Ruby 3.1 and 3.2, and a signal handler can on any Ruby.
+      #
+      # One window is not closed: an unwind that lands after the wait has
+      # reaped the subprocess and before that is recorded makes the cleanup
+      # signal a pid that is no longer this subprocess's.
+      #
       # @example
       #   options = ProcessExecuter::Options::SpawnWithTimeoutOptions.new(timeout_after: 5)
       #   result = ProcessExecuter::Commands::SpawnWithTimeout.new('echo hello', options).call
@@ -47,8 +59,12 @@ module ProcessExecuter
       # @return [ProcessExecuter::Result] The result of the completed subprocess
       #
       def call
+        @pid = nil
+        @wait_finished = false
         spawn_and_handle_errors
         wait_for_process
+      ensure
+        kill_and_reap_abandoned_subprocess if pid && !@wait_finished
       end
 
       # The command to be run in the subprocess
@@ -182,16 +198,11 @@ module ProcessExecuter
       #
       # An exception that arrives once {#pid} is set was not raised by the
       # spawn: the subprocess is running and another thread raised into this
-      # one (`Thread#raise`, which `Timeout.timeout` also uses). It is treated
-      # as an abandoned wait -- {#kill_and_reap_abandoned_subprocess}, then the
-      # exception propagates as it is -- so the caller is never told that
-      # nothing ran when something did. {Run} makes this case likely on
-      # Windows MRI, where it defers such exceptions for the length of the
-      # spawn (see {StandardStreamGuard}).
-      #
-      # The cleanup is in an `ensure`, not a `rescue`, because the caller can
-      # also be unwound by a `throw`, which no `rescue` sees: `Timeout.timeout`
-      # with no exception class unwinds that way on Ruby 3.1 and 3.2.
+      # one (`Thread#raise`, which `Timeout.timeout` also uses). It propagates
+      # as it is, so the caller is never told that nothing ran when something
+      # did, and {#call} treats it as an abandoned wait. {Run} makes this case
+      # likely on Windows MRI, where it defers such exceptions for the length
+      # of the spawn (see {StandardStreamGuard}).
       #
       # @return [void]
       #
@@ -199,14 +210,10 @@ module ProcessExecuter
       #   before the command was run
       #
       def spawn_and_handle_errors
-        @pid = nil
         @effective_spawn_options = spawn_options
         spawn_subprocess
-        spawn_completed = true
       rescue StandardError => e
         raise(pid ? e : ProcessExecuter::SpawnError.new("Failed to spawn process: #{e.message}"))
-      ensure
-        kill_and_reap_abandoned_subprocess if pid && !spawn_completed
       end
 
       # Spawn the subprocess and record its pid
@@ -316,19 +323,15 @@ module ProcessExecuter
 
       # Wait for a process to terminate returning the status and timed out flag
       #
-      # An exception other than the timeout (an `Interrupt` from Ctrl-C, for
-      # example) abandons the wait; {#kill_and_reap_abandoned_subprocess} then
-      # cleans up a subprocess this class isolated into its own process group
-      # before the exception propagates.
+      # Records that the wait finished, which tells {#call} that there is no
+      # abandoned subprocess to clean up. Anything else that ends the wait (an
+      # `Interrupt` from Ctrl-C, or a `throw`, for example) leaves it unrecorded.
       #
       # @return [Array(Process::Status, Boolean), Array(nil, Boolean)] an array containing
       #   the process status (nil when the timeout raced the wait and the status was lost,
       #   see {#wait_with_timeout}) and a boolean indicating whether the process timed out
       def wait_for_process_raw
-        wait_with_timeout
-      rescue Exception # rubocop:disable Lint/RescueException
-        kill_and_reap_abandoned_subprocess
-        raise
+        wait_with_timeout.tap { @wait_finished = true }
       end
 
       # Wait for the process, killing it when `timeout_after` expires first
@@ -355,19 +358,22 @@ module ProcessExecuter
         end
       end
 
-      # Kill and reap the subprocess when its wait was abandoned by an exception
+      # Kill and reap the subprocess when its wait was abandoned
+      #
+      # The wait is abandoned when the caller is unwound, by an exception or a
+      # `throw`, once the subprocess is running and before its wait finished.
       #
       # Only applies to a subprocess this class isolated into its own process
       # group: such a subprocess no longer receives terminal-generated signals
       # (Ctrl-C sends `SIGINT` to the caller's foreground group, not to the
-      # new group), so an exception that abandons the wait would otherwise
-      # leave it and its descendants running unsupervised and unreaped. A
+      # new group), so an exception or a `throw` that abandons the wait would
+      # otherwise leave it and its descendants running unsupervised and unreaped. A
       # subprocess whose process group came from the caller's own options
       # keeps its pre-existing signal semantics and is left alone.
       #
       # Rescues `Exception` (not just `StandardError`) so that a second async
       # exception delivered during this best-effort cleanup cannot replace
-      # the exception already being re-raised by the caller.
+      # whatever is already unwinding the caller.
       #
       # @return [void]
       #
@@ -377,8 +383,8 @@ module ProcessExecuter
         kill_subprocess
         Process.wait2(pid)
       rescue Exception # rubocop:disable Lint/RescueException
-        # the subprocess may already be dead and reaped; the wait's exception
-        # is what must propagate
+        # the subprocess may already be dead and reaped; what is unwinding the
+        # caller is what must continue
       end
 
       # Forcibly terminate the timed out subprocess and (if possible) its descendants
