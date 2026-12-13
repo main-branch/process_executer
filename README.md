@@ -98,7 +98,7 @@ and `err:` the caller passes, unless the destination is `:close` or a `[:child, 
 redirection. If spawning fails, the caller's standard output and standard error are
 left as they were before the call, and are not left pointing at those internal pipes.
 The known exceptions, which arise only on Windows MRI, are recorded in the comment on
-[`StandardStreamGuard`](lib/process_executer/commands/standard_stream_guard.rb).
+[`StandardStreamGuard`](https://github.com/main-branch/process_executer/blob/main/lib/process_executer/commands/standard_stream_guard.rb).
 
 Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
 application of this guarantee and records the fix, its test results, and Windows details.
