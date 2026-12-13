@@ -227,6 +227,230 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # A signal handler is one of the two things that unwind a caller with a
+    # throw (the other is Timeout.timeout with no exception class on Ruby 3.1
+    # and 3.2), so these examples deliver a real signal. Not run on JRuby,
+    # where a signal handler does not interrupt the wait for the subprocess.
+    context "when the program's own signal handler throws or raises during the call, " \
+            'while the command is still running', if: !windows? && !jruby? do
+      let(:stdout_buffer) { StringIO.new }
+
+      # Prints its pid and keeps the out: pipe open for 30 seconds
+      let(:command_holding_the_pipe) { ['sh', '-c', 'echo $$; exec sleep 30'] }
+
+      # Starts a descendant in a process group of its own, prints the
+      # descendant's pid and waits. The descendant inherits the out: pipe, and
+      # the kill of an abandoned subprocess's process group does not reach it.
+      let(:command_with_escaped_descendant) do
+        ruby_command('puts Process.spawn("sleep", "30", pgroup: true); $stdout.flush; sleep 30')
+      end
+
+      let(:throwing_handler) { -> { throw :unwound, :thrown } }
+      let(:raising_handler) { -> { raise Interrupt } }
+
+      # The pid the command printed: the process still holding the out: pipe
+      let(:pipe_holder_pid) { Integer(stdout_buffer.string) }
+
+      after do
+        Process.kill('KILL', pipe_holder_pid)
+        Process.wait(pipe_holder_pid)
+      rescue Errno::ESRCH, Errno::ECHILD, ArgumentError
+        # already gone, not a child of this process, or the command printed no pid
+      end
+
+      # Call the block and unwind it from a signal handler
+      #
+      # The signal is sent once the command has printed a pid, so the
+      # subprocess is running and the caller is in the wait for it.
+      #
+      # A call that ends before the command has printed a pid (a failed spawn,
+      # for example) is never signaled. The thread waiting to send the signal
+      # is stopped either way, so such a call fails its example and does not
+      # hang it.
+      #
+      # @param handler [Proc] what the signal handler does
+      # @return [Array(Object, Float), Array(Object, nil)] what reached the
+      #   caller (the thrown value, the exception raised, or the value returned)
+      #   and the seconds from the signal until the call ended, or nil when the
+      #   call ended without being signaled
+      def unwind_from_signal_handler(handler, &)
+        previous_handler = trap('USR1') { handler.call }
+        signaler = signal_once_the_pid_is_printed
+        outcome = outcome_of(&)
+        ended_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        [outcome, seconds_since_signal(signaler, ended_at)]
+      ensure
+        signaler&.kill&.join
+        trap('USR1', previous_handler)
+      end
+
+      # The seconds from the signal until the given time
+      #
+      # The signaling thread ends as soon as it has sent the signal, so one that
+      # is still running a second after the call ended never sent it.
+      #
+      # @return [Float, nil] nil when the signal was not sent
+      def seconds_since_signal(signaler, ended_at)
+        signaled_at = signaler.join(1)&.value
+        signaled_at && (ended_at - signaled_at)
+      end
+
+      # @return [Thread] a thread whose value is the time the signal was sent
+      def signal_once_the_pid_is_printed
+        Thread.new do
+          sleep 0.01 until stdout_buffer.string.include?("\n")
+          Process.clock_gettime(Process::CLOCK_MONOTONIC).tap { Process.kill('USR1', Process.pid) }
+        end
+      end
+
+      def outcome_of(&)
+        catch(:unwound, &)
+      rescue Interrupt, ProcessExecuter::Error => e
+        e
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the handler throws and the command still holds the output pipe' do
+            it 'should let the throw reach its catch without waiting for the pipe' do
+              outcome, elapsed_time = unwind_from_signal_handler(throwing_handler) do
+                ProcessExecuter.public_send(method_name, *command_holding_the_pipe, out: stdout_buffer)
+              end
+
+              expect(outcome).to eq(:thrown)
+              expect(elapsed_time).to be < 2
+            end
+          end
+
+          context 'when the handler throws and a descendant outside the process group holds the output pipe' do
+            it 'should let the throw reach its catch without waiting for the pipe' do
+              outcome, elapsed_time = unwind_from_signal_handler(throwing_handler) do
+                ProcessExecuter.public_send(
+                  method_name, *command_with_escaped_descendant, out: stdout_buffer, timeout_after: 20
+                )
+              end
+
+              expect(outcome).to eq(:thrown)
+              expect(elapsed_time).to be < 2
+            end
+          end
+        end
+      end
+
+      context 'when the handler raises and the command still holds the output pipe' do
+        it 'should raise the exception without waiting for the pipe' do
+          outcome, elapsed_time = unwind_from_signal_handler(raising_handler) do
+            ProcessExecuter.run(*command_holding_the_pipe, out: stdout_buffer)
+          end
+
+          expect(outcome).to be_an(Interrupt)
+          expect(elapsed_time).to be < 2
+        end
+      end
+
+      context 'when the handler raises and a descendant outside the process group holds the output pipe' do
+        it 'should raise the exception without waiting for the pipe' do
+          outcome, elapsed_time = unwind_from_signal_handler(raising_handler) do
+            ProcessExecuter.run(*command_with_escaped_descendant, out: stdout_buffer, timeout_after: 20)
+          end
+
+          expect(outcome).to be_an(Interrupt)
+          expect(elapsed_time).to be < 2
+        end
+      end
+    end
+
+    # Thread#raise (which Timeout.timeout uses) and Thread#kill unwind a caller
+    # on every platform, so these examples run where the signal examples above
+    # can't: on Windows and on JRuby.
+    context 'when another thread raises into or kills the thread making the call, while the command is still running' do
+      let(:stdout_buffer) { StringIO.new }
+
+      # Prints its pid and keeps the out: pipe open for 30 seconds
+      let(:command_holding_the_pipe) { ruby_command('puts Process.pid; $stdout.flush; sleep 30') }
+
+      # The pid the command printed: the process still holding the out: pipe
+      let(:pipe_holder_pid) { Integer(stdout_buffer.string) }
+
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      after do
+        Process.kill('KILL', pipe_holder_pid)
+        Process.wait(pipe_holder_pid)
+      rescue Errno::ESRCH, Errno::ECHILD, ArgumentError
+        # already gone, not a child of this process, or the command printed no pid
+      end
+
+      # Make the call in a thread of its own and unwind that thread from this one
+      #
+      # The block is called with the calling thread once the command has printed
+      # its pid, so the subprocess is running and the caller is in the wait for
+      # it. A call that ends before then is not unwound and fails its example.
+      #
+      # @param method_name [Symbol] the ProcessExecuter method to call
+      # @yieldparam caller_thread [Thread] the thread to unwind
+      # @return [Array(Thread, Float), Array(Thread, nil)] the calling thread and
+      #   the seconds from the unwind until it ended, or nil when it was not
+      #   unwound or had not ended 15 seconds later
+      def unwind_from_another_thread(method_name)
+        caller_thread = call_in_a_thread(method_name)
+        return [caller_thread, nil] unless pid_printed_while_running?(caller_thread)
+
+        unwound_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        yield caller_thread
+        ended = caller_thread.join(15)
+        [caller_thread, ended && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - unwound_at)]
+      ensure
+        caller_thread&.kill
+      end
+
+      # @return [Thread] a thread whose value is what the call returned, the
+      #   error raised into it, or nil when the thread was killed
+      def call_in_a_thread(method_name)
+        Thread.new do
+          ProcessExecuter.public_send(method_name, *command_holding_the_pipe, out: stdout_buffer)
+        rescue unwinding_error => e
+          e
+        end
+      end
+
+      # @return [Boolean] false when the call ended, or 30 seconds passed,
+      #   before the command printed its pid
+      def pid_printed_while_running?(caller_thread)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+        until stdout_buffer.string.include?("\n")
+          return false if !caller_thread.alive? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.01
+        end
+        true
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the other thread raises and the command still holds the output pipe' do
+            it 'should raise the exception without waiting for the pipe' do
+              caller_thread, elapsed_time = unwind_from_another_thread(method_name) do |thread|
+                thread.raise(unwinding_error)
+              end
+
+              expect(caller_thread.value).to be_an(unwinding_error)
+              expect(elapsed_time).to be < 2
+            end
+          end
+
+          context 'when the other thread kills that thread and the command still holds the output pipe' do
+            it 'should end that thread without waiting for the pipe' do
+              caller_thread, elapsed_time = unwind_from_another_thread(method_name, &:kill)
+
+              expect(caller_thread.value).to be_nil
+              expect(elapsed_time).to be < 2
+            end
+          end
+        end
+      end
+    end
+
     context 'with a command that times out' do
       let(:command) { 'sleep 1' }
       let(:options) { { timeout_after: 0.01, out: StringIO.new, err: StringIO.new } }

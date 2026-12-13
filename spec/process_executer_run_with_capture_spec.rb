@@ -584,6 +584,20 @@ RSpec.describe ProcessExecuter do
     # own output, so a regression would show as an empty log instead of a
     # failure message.
     #
+    context 'when the command fails and a descendant is still writing to the output pipe', if: !windows? do
+      # The descendant writes after the command has exited, so the output is
+      # complete only if the pipe is drained after FailedError is raised
+      let(:command) { ['sh', '-c', '(sleep 0.5; echo late) & echo early; exit 1'] }
+
+      it 'should raise a FailedError whose result has all of the output' do
+        expect { described_class.run_with_capture(*command) }.to(
+          raise_error(ProcessExecuter::FailedError) do |error|
+            expect(error.result.stdout).to eq("early\nlate\n")
+          end
+        )
+      end
+    end
+
     context 'when the spawn fails on Windows MRI', if: mri? && windows? do
       # :nocov: runs only on Windows MRI
       subject(:findings) do
