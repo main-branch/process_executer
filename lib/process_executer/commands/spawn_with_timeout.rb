@@ -334,6 +334,15 @@ module ProcessExecuter
         wait_with_timeout.tap { @wait_finished = true }
       end
 
+      # Whether the wait for the subprocess finished in the current {#call}
+      #
+      # False from the start of a call until the wait returns, and so false
+      # when the caller is unwound before then.
+      #
+      # @return [Boolean]
+      #
+      def wait_finished? = @wait_finished
+
       # Wait for the process, killing it when `timeout_after` expires first
       #
       # The timeout can be delivered after the timed wait has already reaped

@@ -152,7 +152,7 @@ it did not isolate.
 
 | Case | Expected |
 | --- | --- |
-| `outer_timeout_during_wait` | Ruby 3.3 and later: `Timeout::Error`, `ping.exe left running=0`. Ruby 3.1 and 3.2: `ping.exe left running=1` and a `ProcessIOError`, which is [issue 209](https://github.com/main-branch/process_executer/issues/209). |
+| `outer_timeout_during_wait` | `Timeout::Error`, `ping.exe left running=0` |
 | `outer_timeout_during_spawn` | `Timeout::Error`, `ping.exe left running=0` |
 | `reentry` | `"inner\""`: an env value's `#to_str` ran a command through the gem from inside the guard's lock |
 

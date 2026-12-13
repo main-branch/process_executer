@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'English'
-
 require_relative '../errors'
 require_relative 'spawn_with_timeout'
 require_relative 'standard_stream_guard'
@@ -37,6 +35,34 @@ module ProcessExecuter
       # Wrap the stdout and stderr redirection destinations in pipes and then execute
       # the command.
       #
+      # The pipes are closed in an `ensure`, which has to tell three ways of
+      # getting there apart. An exception is not the only way out early: a
+      # `throw` and `Thread#kill` unwind the caller too, and neither is seen by
+      # a `rescue` or sets `$!`. So the `ensure` goes by what this call got
+      # done, not by what is unwinding it:
+      #
+      # 1. The body ran to its end. The pipes are drained until end-of-file or
+      #    the close timeout, and a pipe error is raised.
+      # 2. The wait for the subprocess finished and the body did not run to its
+      #    end: one of the errors this method raises, for example. The pipes are
+      #    drained as in 1, and no pipe error is raised.
+      # 3. The wait for the subprocess did not finish. The pipes are closed
+      #    without draining, and no pipe error is raised.
+      #
+      # In 3 the caller abandoned the command, and something may still hold the
+      # pipes open: the subprocess, when it was not one this class kills, or a
+      # descendant the kill did not reach. Draining would keep the caller in this
+      # method for the whole close timeout. Output not yet forwarded to its
+      # destination is discarded.
+      #
+      # A pipe error is raised only in 1 because anywhere else something is
+      # already on its way to the caller, and an exception raised from an
+      # `ensure` replaces it, a `throw` included.
+      #
+      # 2 includes an unwind that lands after the wait finished and before the
+      # body ends. The subprocess has exited by then, so the drain is the one a
+      # normal return has.
+      #
       # @example
       #   options = ProcessExecuter::Options::RunOptions.new(raise_errors: true)
       #   result = ProcessExecuter::Commands::Run.new('echo hello', options).call
@@ -60,16 +86,14 @@ module ProcessExecuter
       # @return [ProcessExecuter::Result] The result of the completed subprocess
       #
       def call
-        @opened_pipes = {}
-        @standard_stream_guard = nil
-        @redirection_overrides = internal_redirections
-        wrap_stdout_stderr
+        prepare_call
         super.tap do
           log_result
           raise_errors if options.raise_errors
+          @call_finished = true
         end
       ensure
-        close_pipes_and_check_errors($ERROR_INFO)
+        close_pipes_and_check_errors
       end
 
       private
@@ -150,6 +174,22 @@ module ProcessExecuter
         # :nocov:
       end
 
+      # Forget the previous call on this object and wrap the output destinations
+      #
+      # `@opened_pipes` is set first: `#call`'s ensure block reads it, and
+      # wrapping the destinations can raise.
+      #
+      # @return [void]
+      #
+      def prepare_call
+        @opened_pipes = {}
+        @standard_stream_guard = nil
+        @wait_finished = false
+        @call_finished = false
+        @redirection_overrides = internal_redirections
+        wrap_stdout_stderr
+      end
+
       # Wrap the stdout and stderr redirection options with a MonitoredPipe
       #
       # Each wrapper pipe is recorded in two collections with different roles:
@@ -182,16 +222,14 @@ module ProcessExecuter
 
       # Close the opened pipes and raise any pipe error unless already unwinding
       #
-      # When `in_flight_error` is set, `#call` is unwinding from an exception
-      # and that exception (not a pipe destination error or a pipe cleanup
-      # error) must be the one the caller sees, so nothing is raised here.
+      # A pipe error is raised only when the body of `#call` ran to its end.
+      # Otherwise something else is on its way to the caller (an exception, a
+      # `throw` or `Thread#kill`) and must be what the caller sees, so nothing
+      # is raised here. See {#call}.
       #
       # Nothing is raised either when the standard stream guard closed the
-      # pipes: the spawn did not return, so `#call` is being unwound even when
-      # no exception is in flight (a `throw` or `Thread#kill`), and what the
-      # pipes hold is what the guard's leak check left in them.
-      #
-      # @param in_flight_error [Exception, nil] the exception `#call` is unwinding from, if any
+      # pipes: the spawn did not return, and what the pipes hold is what the
+      # guard's leak check left in them.
       #
       # @raise [ProcessExecuter::ProcessIOError] if a pipe recorded a destination
       #   exception or gave up draining before reaching EOF (truncated output)
@@ -200,9 +238,9 @@ module ProcessExecuter
       #
       # @return [void]
       #
-      def close_pipes_and_check_errors(in_flight_error)
+      def close_pipes_and_check_errors
         close_error = close_pipes
-        return if in_flight_error || @standard_stream_guard&.pipes_closed?
+        return unless @call_finished
 
         opened_pipes.each do |option_key, pipe|
           raise_pipe_error(option_key, pipe)
@@ -223,6 +261,11 @@ module ProcessExecuter
       # whose drain is cut short by the deadline records it via
       # {MonitoredPipe#truncated?}.
       #
+      # The deadline is {MonitoredPipe::DEFAULT_CLOSE_TIMEOUT} from now when the
+      # wait for the subprocess finished. When it did not, the caller is being
+      # unwound and the deadline is now: the pipes are closed without waiting
+      # for output. See {#call}.
+      #
       # Does nothing when a {StandardStreamGuard} already closed every pipe
       # while checking a failed spawn for a leak.
       #
@@ -232,7 +275,7 @@ module ProcessExecuter
         return nil if @standard_stream_guard&.pipes_closed?
 
         first_close_error = nil
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + MonitoredPipe::DEFAULT_CLOSE_TIMEOUT
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + close_timeout
         opened_pipes.each_value do |pipe|
           remaining_time = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           pipe.close(timeout: [remaining_time, 0].max)
@@ -241,6 +284,12 @@ module ProcessExecuter
         end
         first_close_error
       end
+
+      # The seconds to spend draining the pipes before closing them
+      #
+      # @return [Numeric]
+      #
+      def close_timeout = wait_finished? ? MonitoredPipe::DEFAULT_CLOSE_TIMEOUT : 0
 
       # Should the redirection option be wrapped by a MonitoredPipe
       # @param key [Object] The option key
