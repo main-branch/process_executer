@@ -237,8 +237,15 @@ This gem will be expected to function correctly on:
 
 - All [non-EOL versions](https://www.ruby-lang.org/en/downloads/branches/) of the MRI
   Ruby on Mac, Linux, and Windows
-- The latest version of JRuby 9.4+ on Linux
+- The latest version of JRuby 9.4+ on Linux, running on JDK 26 or earlier
 - The latest version of TruffleRuby 24+ on Linux
+
+JRuby on JDK 27 is not supported yet. On JDK 27, JRuby cannot interrupt a wait for a
+subprocess, so `timeout_after` does not take effect: the command is not killed, and
+the call returns only when the command exits on its own. This affects JRuby 9.4, 10.0,
+and 10.1 on every operating system (tracking:
+<https://github.com/jruby/jruby/issues/10307> and
+<https://github.com/main-branch/process_executer/issues/208>).
 
 It is this project's intent to support the latest version of JRuby on Windows once
 Process.wait and Process.wait2 report subprocess status correctly on that platform
@@ -366,6 +373,10 @@ install` cannot supply them:
 
 `rake` stops with an install hint when one is missing, and `bin/setup` says so ahead of
 time.
+
+To run the tests under JRuby, set `JAVA_HOME` to JDK 26 or earlier. On JDK 27 the
+timeout examples fail, for the reason given in the [Ruby version support
+policy](#ruby-version-support-policy).
 
 To install this gem onto your local machine, run `bundle exec rake install`.
 

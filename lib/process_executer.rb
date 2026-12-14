@@ -52,6 +52,12 @@ module ProcessExecuter
   #   Windows, Ruby's `Process.kill` cannot signal a process group, so only the
   #   direct child is killed and descendant processes may survive the timeout.
   #
+  #   On JRuby running on JDK 27, the timeout does not take effect: JRuby cannot
+  #   interrupt the wait for the command, so the command is not killed and the
+  #   call returns only when the command exits on its own. See the [Ruby version
+  #   support policy](https://github.com/main-branch/process_executer#ruby-version-support-policy)
+  #   in the README.
+  #
   # Returns a {Result} object. The {Result} class is a decorator for
   # [Process::Status](https://docs.ruby-lang.org/en/3.4/Process/Status.html) that
   # provides additional attributes about the command's status. This includes the
