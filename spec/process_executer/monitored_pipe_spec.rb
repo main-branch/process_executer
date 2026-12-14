@@ -753,6 +753,122 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
       expect { monitored_pipe.close }.not_to raise_error
     end
 
+    context 'when called again after it has closed the pipe' do
+      before { allow(monitored_pipe.destination).to receive(:close).and_call_original }
+
+      it 'should not close the destination a second time' do
+        monitored_pipe.close
+        monitored_pipe.close
+
+        expect(monitored_pipe.destination).to have_received(:close).once
+      end
+    end
+
+    # Thread#raise (which Timeout.timeout uses) and Thread#kill reach the
+    # thread calling #close from another thread. A copy of the write end is
+    # held open, as a descendant process would hold it, so the pipe can't reach
+    # end-of-file and #close is waiting for the drain when it is interrupted.
+    context 'when another thread interrupts the caller while #close is waiting for the drain' do
+      let(:held_write_end) { monitored_pipe.pipe_writer.dup }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      before do
+        allow(monitored_pipe.destination).to receive(:close).and_call_original
+        held_write_end
+      end
+
+      after do
+        held_write_end.close
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        monitored_pipe.close
+      end
+
+      # Call #close in a thread of its own and interrupt that thread from this one
+      #
+      # The block is called with the closing thread once the pipe is closing,
+      # so #close is waiting for the drain or about to.
+      #
+      # @yieldparam closer [Thread] the thread to interrupt
+      # @return [Array(Thread, Float), Array(Thread, nil)] the closing thread,
+      #   whose value is the error raised into it or :returned, and the seconds
+      #   from the interrupt until it ended, or nil when it had not ended 5
+      #   seconds later
+      def interrupt_close
+        closer = close_in_a_thread
+        wait_until { monitored_pipe.state == :closing }
+        interrupted_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        yield closer
+        ended = closer.join(5)
+        [closer, ended && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - interrupted_at)]
+      end
+
+      # The pipe and the error class are read here, not in the thread: both
+      # are memoized helpers, and reading one for the first time takes a lock
+      # that this thread holds while it works out `outcome`. JRuby evaluates
+      # the rescue clause when the thread is killed, and would wait for it.
+      def close_in_a_thread
+        pipe = monitored_pipe
+        error_class = unwinding_error
+        Thread.new do
+          pipe.close.then { :returned }
+        rescue error_class => e
+          e
+        end
+      end
+
+      # Everything #close owes its caller, however it ended
+      shared_examples 'a pipe that was fully closed' do
+        it 'should not wait for the drain' do
+          expect(outcome.last).to be < 2
+        end
+
+        it 'should leave the pipe out of the open instances' do
+          expect(described_class.open_instances).not_to have_key(monitored_pipe)
+        end
+
+        it 'should close the destination once' do
+          expect(monitored_pipe.destination).to have_received(:close).once
+        end
+
+        it 'should leave the pipe closed and record that output was truncated' do
+          expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+        end
+
+        it 'should end the monitoring thread' do
+          expect(monitored_pipe.thread).not_to be_alive
+        end
+
+        it 'should close both ends of the pipe' do
+          expect([monitored_pipe.pipe_reader, monitored_pipe.pipe_writer]).to all(be_closed)
+        end
+      end
+
+      context 'when the other thread raises into the caller' do
+        let(:outcome) { interrupt_close { |thread| thread.raise(unwinding_error) } }
+
+        before { outcome }
+
+        it 'should raise the exception in the caller' do
+          expect(outcome.first.value).to be_an(unwinding_error)
+        end
+
+        it_behaves_like 'a pipe that was fully closed'
+      end
+
+      context 'when the other thread kills the caller' do
+        let(:outcome) { interrupt_close(&:kill) }
+
+        before { outcome }
+
+        it 'should end the thread without returning from #close' do
+          expect(outcome.first.value).to be_nil
+        end
+
+        it_behaves_like 'a pipe that was fully closed'
+      end
+    end
+
     context 'when closing the pipe raises an exception in the monitoring thread' do
       let(:close_pipe_error) { Exception.new('close_pipe failed') }
 

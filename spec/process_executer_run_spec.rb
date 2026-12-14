@@ -451,6 +451,96 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # The command exits at once and leaves a descendant holding its output, so
+    # the call is closing its pipes -- waiting for output that is still to come
+    # -- when another thread interrupts it. Thread#raise is what Timeout.timeout
+    # uses.
+    context 'when another thread raises into or kills the thread making the call, while the call is closing its pipes',
+            if: !windows? do
+      # Exits with status 1, so the call is raising a FailedError as it closes its pipes
+      let(:command_leaving_a_pipe_holder) { ['sh', '-c', 'sleep 5 & exit 1'] }
+
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      after do
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        ProcessExecuter::MonitoredPipe.open_instances.each_key(&:close)
+      end
+
+      # Make the call in a thread of its own and interrupt that thread from this one
+      #
+      # The block is called with the calling thread once one of the call's
+      # pipes is closing.
+      #
+      # @param method_name [Symbol] the ProcessExecuter method to call
+      # @yieldparam caller_thread [Thread] the thread to interrupt
+      # @return [Array(Thread, Float), Array(Thread, nil)] the calling thread,
+      #   whose value is the error the call raised, and the seconds from the
+      #   interrupt until it ended, or nil when it was not interrupted or had
+      #   not ended 5 seconds later
+      def interrupt_during_the_pipe_close(method_name)
+        caller_thread = call_in_a_thread(method_name)
+        return [caller_thread, nil] unless a_pipe_is_closing?
+
+        interrupted_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        yield caller_thread
+        ended = caller_thread.join(5)
+        [caller_thread, ended && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - interrupted_at)]
+      end
+
+      # @return [Thread] a thread whose value is the error the call raised, or
+      #   nil when the thread was killed
+      def call_in_a_thread(method_name)
+        # Read here, not in the thread: reading a memoized helper for the first
+        # time takes a lock, and JRuby evaluates the rescue clause on a kill
+        command = command_leaving_a_pipe_holder
+        error_class = unwinding_error
+        Thread.new do
+          ProcessExecuter.public_send(method_name, *command, out: StringIO.new)
+        rescue error_class, ProcessExecuter::Error => e
+          e
+        end
+      end
+
+      # @return [Boolean] false when no pipe was closing 4 seconds from now
+      def a_pipe_is_closing?
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 4
+        until ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+          return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.01
+        end
+        true
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the other thread raises' do
+            it 'should close every pipe and raise that exception, not the FailedError' do
+              caller_thread, elapsed_time = interrupt_during_the_pipe_close(method_name) do |thread|
+                thread.raise(unwinding_error)
+              end
+
+              expect(elapsed_time).to be < 2
+              expect(caller_thread.value).to be_an(unwinding_error)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+
+          context 'when the other thread kills that thread' do
+            it 'should close every pipe and end that thread' do
+              caller_thread, elapsed_time = interrupt_during_the_pipe_close(method_name, &:kill)
+
+              expect(elapsed_time).to be < 2
+              expect(caller_thread.value).to be_nil
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+        end
+      end
+    end
+
     context 'with a command that times out' do
       let(:command) { 'sleep 1' }
       let(:options) { { timeout_after: 0.01, out: StringIO.new, err: StringIO.new } }
