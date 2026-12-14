@@ -103,7 +103,8 @@ The known exceptions, which arise only on Windows MRI, are recorded in the comme
 
 A call that another thread cuts short, with `Thread#raise` (which `Timeout.timeout`
 uses) or `Thread#kill`, still closes those internal pipes before the exception or the
-kill reaches the caller. It does not wait for output that has not arrived yet.
+kill reaches the caller. So does a call cut short by a signal handler that raises or
+throws. Neither waits for output that has not arrived yet.
 
 Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
 application of this guarantee and records the fix, its test results, and Windows details.

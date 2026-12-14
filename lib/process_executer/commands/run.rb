@@ -67,7 +67,16 @@ module ProcessExecuter
       # open. It is not lost: {MonitoredPipe#close} sees that one is pending
       # and stops draining, every pipe is closed, and the exception or the kill
       # is delivered as this method ends, in place of anything this method was
-      # raising. A signal handler that raises or throws is not held back.
+      # raising.
+      #
+      # A signal handler that raises or throws is not held back: it runs on the
+      # main thread whenever the signal arrives. When it unwinds the close, the
+      # pipe being closed finishes its own close and the pipes after it are
+      # closed without draining, before the exception or the `throw` goes on to
+      # the caller. One case is not covered: a handler that raises a
+      # `StandardError` during the close is taken for an error from closing a
+      # pipe, so it is reported as one or dropped, and the remaining pipes are
+      # drained as usual.
       #
       # 2 includes an unwind that lands after the wait finished and before the
       # body ends. The subprocess has exited by then, so the drain is the one a
@@ -296,6 +305,9 @@ module ProcessExecuter
       # pending, each {MonitoredPipe#close} stops draining at once, so every
       # pipe is closed without waiting for output from then on.
       #
+      # A signal handler that raises or throws is not held back. See
+      # {#close_each_pipe} for what happens when one unwinds the closing.
+      #
       # Does nothing when a {StandardStreamGuard} already closed every pipe
       # while checking a failed spawn for a leak.
       #
@@ -304,8 +316,37 @@ module ProcessExecuter
       def close_pipes
         return nil if @standard_stream_guard&.pipes_closed?
 
+        close_each_pipe(close_timeout)
+      end
+
+      # Close each opened pipe, and close them again if the closing is unwound
+      #
+      # Only a signal handler that raises or throws something other than a
+      # `StandardError` unwinds this method. It starts again from the `ensure`
+      # then, with no time for draining, before the unwind goes on:
+      # {MonitoredPipe#close} does nothing for a pipe that is already closed,
+      # so the second pass closes the pipes the first did not reach.
+      #
+      # @param timeout [Numeric] the seconds all the pipes share for draining
+      #
+      # @return [StandardError, nil] the first error raised while closing, or nil if none was raised
+      #
+      def close_each_pipe(timeout)
+        first_close_error = close_pipes_by(Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout)
+        finished = true
+        first_close_error
+      ensure
+        close_each_pipe(0) unless finished
+      end
+
+      # Close each opened pipe, giving them all until the deadline to drain
+      #
+      # @param deadline [Float] a time on the monotonic clock
+      #
+      # @return [StandardError, nil] the first error raised while closing, or nil if none was raised
+      #
+      def close_pipes_by(deadline)
         first_close_error = nil
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + close_timeout
         opened_pipes.each_value do |pipe|
           remaining_time = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           pipe.close(timeout: [remaining_time, 0].max)
