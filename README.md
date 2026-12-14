@@ -26,6 +26,7 @@ then click the "Documentation" link.
 - [Usage](#usage)
   - [Key methods](#key-methods)
   - [Failure behavior](#failure-behavior)
+    - [What a failed spawn still changes on Windows MRI](#what-a-failed-spawn-still-changes-on-windows-mri)
   - [ProcessExecuter::MonitoredPipe](#processexecutermonitoredpipe)
   - [Redirecting stdin](#redirecting-stdin)
   - [Encoding](#encoding)
@@ -102,6 +103,42 @@ The known exceptions, which arise only on Windows MRI, are recorded in the comme
 
 Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
 application of this guarantee and records the fix, its test results, and Windows details.
+
+#### What a failed spawn still changes on Windows MRI
+
+On Windows MRI before Ruby 3.4.13 and 4.0.10, a spawn that fails while Ruby is applying
+its options can leave three more things changed in the caller's process. They stay
+changed until the process exits, and `ProcessExecuter::SpawnError` does not report
+them:
+
+- **Environment variables.** Each variable the call passed stays set, and one passed as
+  `nil` stays deleted. With `unsetenv_others: true`, every variable the call did not
+  pass is gone, including `PATH`. Later subprocesses inherit the change.
+- **Umask.** The mask from `umask:` stays in place, so a file created afterward can be
+  read-only.
+- **Standard input.** Descriptor 0 stays pointed at the `in:` target, and the input the
+  caller had not yet read is lost.
+
+This is [Ruby Bug #22540](https://bugs.ruby-lang.org/issues/22540). The same failure
+through `Process.spawn` leaves the same changes, so `ProcessExecuter` meets the
+guarantee above and does not undo them.
+
+`ProcessExecuter` reports a `chdir:` that does not exist, or that is not a directory,
+before calling `Process.spawn`, so that failure changes nothing. These failures still
+reach `Process.spawn`:
+
+- a `chdir:` the process may not enter
+- a redirection that names a descriptor that is not open, such as `out: 99`, which
+  leaves the environment variables and the umask changed and standard input as it was
+- a `chdir:` removed between the check and the spawn
+- a `chdir:` that does not exist while another thread is inside a `Dir.chdir` block
+
+Ruby 3.4.13 and 4.0.10 undo all three changes when the spawn fails. No release of Ruby
+3.1, 3.2, or 3.3 does. If you pass env variables, `umask:`, or `in:` on Windows with an
+earlier Ruby, treat a `ProcessExecuter::SpawnError` as a reason to exit the process or
+to check and restore that state yourself. Issue
+[#216](https://github.com/main-branch/process_executer/issues/216) tracks the fix
+through Ruby's releases and has the test results.
 
 ### ProcessExecuter::MonitoredPipe
 
