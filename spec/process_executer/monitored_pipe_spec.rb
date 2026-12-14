@@ -32,6 +32,8 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
   let(:output_writer) { StringIO.new }
   let(:destination) { output_writer }
 
+  let(:blocking_destination) { BlockingDestination.new }
+
   context 'when used to wrap an output destination for Process.spawn' do
     context 'when the output destination is nil' do
       let(:destination) { nil }
@@ -678,6 +680,31 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
         expect(wakeups).to be < 10
       end
     end
+
+    # A thread starts with the interrupt mask of the thread that created it.
+    # Commands::Run creates its pipes with every interrupt held, and a
+    # monitoring thread that kept that mask could not be killed: Ruby would
+    # wait for it for ever when the process exits.
+    context 'when the pipe is created while interrupts are held' do
+      let(:destination) { blocking_destination }
+      let(:monitored_pipe) { Thread.handle_interrupt(Object => :never) { described_class.new(destination) } }
+
+      before do
+        monitored_pipe.write('output')
+        wait_until { destination.writing? }
+      end
+
+      after do
+        destination.release
+        force_close(monitored_pipe)
+      end
+
+      it 'should still end when it is killed, as Ruby kills it at exit' do
+        monitored_pipe.thread.kill
+
+        expect(monitored_pipe.thread.join(2)).to eq(monitored_pipe.thread)
+      end
+    end
   end
 
   describe '#close' do
@@ -751,6 +778,205 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
     it 'should be ok to call two or more times' do
       monitored_pipe.close
       expect { monitored_pipe.close }.not_to raise_error
+    end
+
+    context 'when called again after it has closed the pipe' do
+      before { allow(monitored_pipe.destination).to receive(:close).and_call_original }
+
+      it 'should not close the destination a second time' do
+        monitored_pipe.close
+        monitored_pipe.close
+
+        expect(monitored_pipe.destination).to have_received(:close).once
+      end
+    end
+
+    # Thread#raise (which Timeout.timeout uses) and Thread#kill reach the
+    # thread calling #close from another thread. A copy of the write end is
+    # held open, as a descendant process would hold it, so the pipe can't reach
+    # end-of-file and #close is waiting for the drain when it is interrupted.
+    context 'when another thread interrupts the caller while #close is waiting for the drain' do
+      let(:held_write_end) { monitored_pipe.pipe_writer.dup }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      before do
+        allow(monitored_pipe.destination).to receive(:close).and_call_original
+        held_write_end
+      end
+
+      after do
+        held_write_end.close
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        monitored_pipe.close
+      end
+
+      # Call #close in a thread of its own and interrupt that thread from this one
+      #
+      # The block is called with the closing thread once the pipe is closing,
+      # so #close is waiting for the drain or about to.
+      #
+      # @yieldparam closer [Thread] the thread to interrupt
+      # @return [Array(Thread, Float), Array(Thread, nil)] the closing thread,
+      #   whose value is the error raised into it or :returned, and the seconds
+      #   from the interrupt until it ended, or nil when it had not ended 5
+      #   seconds later
+      def interrupt_close
+        closer = close_in_a_thread
+        wait_until { monitored_pipe.state == :closing }
+        interrupted_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        yield closer
+        ended = closer.join(5)
+        [closer, ended && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - interrupted_at)]
+      end
+
+      # The pipe and the error class are read here, not in the thread: both
+      # are memoized helpers, and reading one for the first time takes a lock
+      # that this thread holds while it works out `outcome`. JRuby evaluates
+      # the rescue clause when the thread is killed, and would wait for it.
+      def close_in_a_thread
+        pipe = monitored_pipe
+        error_class = unwinding_error
+        Thread.new do
+          pipe.close.then { :returned }
+        rescue error_class => e
+          e
+        end
+      end
+
+      # Everything #close owes its caller, however it ended
+      shared_examples 'a pipe that was fully closed' do
+        it 'should not wait for the drain' do
+          expect(outcome.last).to be < 2
+        end
+
+        it 'should leave the pipe out of the open instances' do
+          expect(described_class.open_instances).not_to have_key(monitored_pipe)
+        end
+
+        it 'should close the destination once' do
+          expect(monitored_pipe.destination).to have_received(:close).once
+        end
+
+        it 'should leave the pipe closed and record that output was truncated' do
+          expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+        end
+
+        it 'should end the monitoring thread' do
+          expect(monitored_pipe.thread).not_to be_alive
+        end
+
+        it 'should close both ends of the pipe' do
+          expect([monitored_pipe.pipe_reader, monitored_pipe.pipe_writer]).to all(be_closed)
+        end
+      end
+
+      context 'when the other thread raises into the caller' do
+        let(:outcome) { interrupt_close { |thread| thread.raise(unwinding_error) } }
+
+        before { outcome }
+
+        it 'should raise the exception in the caller' do
+          expect(outcome.first.value).to be_an(unwinding_error)
+        end
+
+        it_behaves_like 'a pipe that was fully closed'
+      end
+
+      context 'when the other thread kills the caller' do
+        let(:outcome) { interrupt_close(&:kill) }
+
+        before { outcome }
+
+        it 'should end the thread without returning from #close' do
+          expect(outcome.first.value).to be_nil
+        end
+
+        it_behaves_like 'a pipe that was fully closed'
+      end
+
+      # The monitoring thread can't close the pipe while the destination is
+      # inside a #write. Once the drain is abandoned, #close gives that write
+      # ABANDONED_DRAIN_GRACE seconds, then lets the interrupt through and
+      # leaves the pipe as it is.
+      context 'when the destination is in a #write that does not return' do
+        let(:destination) { blocking_destination }
+
+        before do
+          monitored_pipe.write('output')
+          wait_until { destination.writing? }
+        end
+
+        after do
+          destination.release
+          # A #close called while the pipe is still closing would give up at once
+          wait_until { monitored_pipe.state != :closing }
+        end
+
+        shared_examples 'a close that gave up waiting for the write' do
+          it 'should let the interrupt through once the grace has passed' do
+            grace = described_class::ABANDONED_DRAIN_GRACE
+
+            expect(outcome.last).to be_between(grace * 0.9, grace + 2)
+          end
+
+          it 'should leave the pipe closing, in the open instances, and record that output was truncated' do
+            expect(monitored_pipe).to have_attributes(state: :closing, truncated?: true)
+            expect(described_class.open_instances).to have_key(monitored_pipe)
+          end
+
+          it 'should not close the destination' do
+            expect(monitored_pipe.destination).not_to have_received(:close)
+          end
+        end
+
+        context 'when the other thread raises into the caller' do
+          let(:outcome) { interrupt_close { |thread| thread.raise(unwinding_error) } }
+
+          before { outcome }
+
+          it 'should raise the exception in the caller' do
+            expect(outcome.first.value).to be_an(unwinding_error)
+          end
+
+          it_behaves_like 'a close that gave up waiting for the write'
+
+          context 'when #close is called again after the write has returned' do
+            before do
+              destination.release
+              wait_until { monitored_pipe.state == :closed }
+              monitored_pipe.close
+            end
+
+            it 'should close the destination and take the pipe off the open instances' do
+              expect(monitored_pipe.destination).to have_received(:close).once
+              expect(described_class.open_instances).not_to have_key(monitored_pipe)
+            end
+          end
+
+          context 'when #close is called again while the write still has not returned' do
+            it 'should return at once and leave the pipe closing' do
+              started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              monitored_pipe.close
+
+              expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 0.5
+              expect(monitored_pipe.state).to eq(:closing)
+            end
+          end
+        end
+
+        context 'when the other thread kills the caller' do
+          let(:outcome) { interrupt_close(&:kill) }
+
+          before { outcome }
+
+          it 'should end the thread without returning from #close' do
+            expect(outcome.first.value).to be_nil
+          end
+
+          it_behaves_like 'a close that gave up waiting for the write'
+        end
+      end
     end
 
     context 'when closing the pipe raises an exception in the monitoring thread' do
