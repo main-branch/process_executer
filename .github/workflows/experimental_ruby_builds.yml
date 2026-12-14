@@ -10,11 +10,18 @@ env:
 
 # Experimental platforms / Ruby versions:
 #  - Ubuntu: MRI (head), JRuby (head), TruffleRuby (head)
+#  - Ubuntu on Java 27: JRuby (10.0), JRuby (head)
 #  - Windows: MRI (head), JRuby (9.4), JRuby (head)
+#
+# The Java 27 jobs are expected to fail the timeout examples until JRuby can
+# interrupt Process.wait2 on JDK 27 (jruby/jruby#10307, tracked in issue 208).
+# jruby-10.0 shows when a release has the fix and jruby-head shows when JRuby's
+# main branch has it. When they pass, remove the JDK limit from the README's Ruby
+# version support policy.
 
 jobs:
   build:
-    name: Ruby ${{ matrix.ruby }} on ${{ matrix.operating-system }}
+    name: Ruby ${{ matrix.ruby }} on ${{ matrix.operating-system }}${{ matrix.java_version && format(' (Java {0})', matrix.java_version) || '' }}
 
     runs-on: ${{ matrix.operating-system }}
     continue-on-error: true
@@ -43,6 +50,14 @@ jobs:
           - ruby: jruby-head
             operating-system: windows-latest
             java_version: "21"
+
+          - ruby: jruby-10.0
+            operating-system: ubuntu-latest
+            java_version: "27"
+
+          - ruby: jruby-head
+            operating-system: ubuntu-latest
+            java_version: "27"
 
     steps:
       - name: Checkout
