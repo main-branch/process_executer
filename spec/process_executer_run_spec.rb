@@ -541,6 +541,87 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    context "when the program's own signal handler throws or raises during the call, " \
+            'while the call is closing its pipes', if: !windows? && !jruby? do
+      # Exits with status 1, so the call is raising a FailedError as it closes
+      # its pipes, and leaves a descendant holding the output pipe open, so the
+      # close is waiting for the drain when the signal arrives
+      let(:command_leaving_a_pipe_holder) { ['sh', '-c', 'sleep 5 & exit 1'] }
+
+      let(:throwing_handler) { -> { throw :unwound, :thrown } }
+      let(:raising_handler) { -> { raise Interrupt } }
+
+      after do
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        ProcessExecuter::MonitoredPipe.open_instances.each_key(&:close)
+      end
+
+      # Make the call and unwind it from a signal handler during the pipe close
+      #
+      # The signal is sent once one of the call's pipes is closing. A call that
+      # ends before then is never signaled. The thread waiting to send the
+      # signal is stopped either way.
+      #
+      # @param handler [Proc] what the signal handler does
+      # @param method_name [Symbol] the ProcessExecuter method to call
+      # @return [Array(Object, Float), Array(Object, nil)] what reached the
+      #   caller (the thrown value or the exception raised) and the seconds
+      #   from the signal until the call ended, or nil when the call ended
+      #   without being signaled
+      def unwind_the_pipe_close_from_a_signal_handler(handler, method_name)
+        previous_handler = trap('USR1') { handler.call }
+        signaler = signal_once_a_pipe_is_closing
+        outcome = outcome_of_calling(method_name)
+        ended_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        signaled_at = signaler.join(1)&.value
+        [outcome, signaled_at && (ended_at - signaled_at)]
+      ensure
+        signaler&.kill&.join
+        trap('USR1', previous_handler)
+      end
+
+      # @return [Thread] a thread whose value is the time the signal was sent
+      def signal_once_a_pipe_is_closing
+        Thread.new do
+          sleep 0.01 until ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+          Process.clock_gettime(Process::CLOCK_MONOTONIC).tap { Process.kill('USR1', Process.pid) }
+        end
+      end
+
+      def outcome_of_calling(method_name)
+        catch(:unwound) do
+          ProcessExecuter.public_send(method_name, *command_leaving_a_pipe_holder, out: StringIO.new)
+        end
+      rescue Interrupt, ProcessExecuter::Error => e
+        e
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the handler throws' do
+            it 'should close every pipe and let the throw reach its catch' do
+              outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(throwing_handler, method_name)
+
+              expect(elapsed_time).to be < 2
+              expect(outcome).to eq(:thrown)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+
+          context 'when the handler raises' do
+            it 'should close every pipe and raise that exception, not the FailedError' do
+              outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(raising_handler, method_name)
+
+              expect(elapsed_time).to be < 2
+              expect(outcome).to be_an(Interrupt)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+        end
+      end
+    end
+
     context 'with a command that times out' do
       let(:command) { 'sleep 1' }
       let(:options) { { timeout_after: 0.01, out: StringIO.new, err: StringIO.new } }
