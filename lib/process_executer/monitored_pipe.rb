@@ -122,6 +122,17 @@ module ProcessExecuter
     #
     DEFAULT_CLOSE_TIMEOUT = 10
 
+    # The seconds {#close} waits between checks for a pending interrupt
+    #
+    # While {#close} waits for the drain it holds back any exception raised
+    # into its caller and any `Thread#kill`, so it has to look for one itself.
+    # The wait also ends at once when the monitoring thread finishes, so this
+    # interval delays only the reaction to an interrupt, never a normal close.
+    #
+    # @return [Numeric]
+    #
+    INTERRUPT_POLL_INTERVAL = 0.01
+
     # Create a new monitored pipe
     #
     # Creates an IO.pipe and starts a monitoring thread to read data written to the
@@ -183,9 +194,47 @@ module ProcessExecuter
     #
     # An exception that escapes the monitoring thread's work is recorded in
     # {#exception} by the monitoring thread itself before it terminates, so the
-    # `Thread#join` in this method never re-raises one. An exception raised at
-    # the join -- such as an `Interrupt` delivered to the calling thread -- is
-    # directed at the caller and propagates.
+    # `Thread#join` in this method never re-raises one.
+    #
+    # ## When the caller is interrupted
+    #
+    # An exception raised into the calling thread from another thread
+    # (`Thread#raise`, which `Timeout.timeout` uses) and a `Thread#kill` are
+    # held back for the length of this method, so the close is never left half
+    # done. The wait for the drain is what gives way instead: as soon as one is
+    # pending, the drain is abandoned as if the timeout had expired, the pipe
+    # is closed, and the exception or the kill is delivered as this method
+    # ends. When the drain stopped short of end-of-file, {#truncated?} returns
+    # `true`.
+    #
+    # One wait is not cut short: a destination `#write` that is already in
+    # progress. It is never interrupted, so a destination that blocks delays
+    # the exception or the kill for as long as it blocks.
+    #
+    # The gap between the caller's own work and its call to this method is the
+    # caller's to close. An interrupt that lands in an `ensure` before `close`
+    # is called skips the call. To rule that out, hold interrupts for the whole
+    # of the work and let them through only for the part that may be cut short:
+    #
+    #     Thread.handle_interrupt(Object => :never) do
+    #       pipe = ProcessExecuter::MonitoredPipe.new(destination)
+    #       begin
+    #         Thread.handle_interrupt(Object => :immediate) { use(pipe) }
+    #       ensure
+    #         pipe.close
+    #       end
+    #     end
+    #
+    # `Object` and not `Exception`, so that a `Thread#kill` is held too. A
+    # signal handler that raises or throws is not held back by any of this: it
+    # runs on the main thread whenever the signal arrives.
+    #
+    # ## Calling it again
+    #
+    # This method may be called any number of times, from any thread. A call on
+    # a pipe that is already closed does nothing. A call on a pipe whose
+    # earlier close did not finish, because a signal handler unwound it,
+    # finishes what is left. The destination is closed once.
     #
     # @example
     #   data_collector = StringIO.new
@@ -205,11 +254,12 @@ module ProcessExecuter
     # @return [void]
     #
     def close(timeout: DEFAULT_CLOSE_TIMEOUT)
-      initiate_close_and_wait_until_closed(timeout)
-
-      thread.join
-      destination.close
-      self.class.remove_open_instance(self)
+      # Object, not Exception, so that Thread#kill is held back too
+      Thread.handle_interrupt(Object => :never) do
+        initiate_close_and_wait_until_closed(timeout)
+        thread.join
+        close_destination_and_untrack
+      end
     end
 
     # Return the write end of the pipe so that data can be written to it
@@ -520,8 +570,7 @@ module ProcessExecuter
       create_pipes
 
       @state = :open
-      @truncated = false
-      @destination_failed = false
+      @truncated = @destination_failed = @destination_closed = @drain_abandoned = false
       @thread = start_monitoring_thread
 
       self.class.add_open_instance(self)
@@ -558,8 +607,8 @@ module ProcessExecuter
     # exception raised into its caller, as a signal handler that raises can
     # do. The second kind may have been unwound before it woke the monitoring
     # thread, which would then sleep until the pipe reached end-of-file. So
-    # the wake is sent if it has not been, and {#close} goes on to join the
-    # thread. The deadline the first close set still applies.
+    # the wake is sent if it has not been, and this call waits as the first
+    # one would have. The deadline the first close set still applies.
     #
     # @param timeout [Numeric, nil] seconds to spend draining remaining pipe
     #   data (see {#close}), or `nil` for no time limit
@@ -567,23 +616,81 @@ module ProcessExecuter
     # @api private
     def initiate_close_and_wait_until_closed(timeout)
       mutex.synchronize do
+        if state == :open
+          @close_deadline = timeout ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout : nil
+          @state = :closing
+        end
         wake_monitoring_thread if state == :closing
-        break unless state == :open
-
-        @close_deadline = timeout ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout : nil
-        @state = :closing
-        wake_monitoring_thread
-
-        condition_variable.wait(mutex) while @state != :closed
+        wait_until_closed
       end
+    end
+
+    # Wait for the monitoring thread to close the pipe
+    #
+    # The drain is given up if the caller is interrupted.
+    #
+    # {#close} holds interrupts back, so an exception raised into the caller
+    # or a `Thread#kill` does not end this wait by itself. Each time the wait
+    # times out it asks whether one is pending, and when one is, it abandons
+    # the drain. The monitoring thread then closes the pipe without waiting
+    # for more output, and this wait ends.
+    #
+    # The wait has a timeout for a second reason: several threads may be in
+    # {#close} at once, and one that misses the monitoring thread's signal
+    # still sees the new state at its next check.
+    #
+    # Call with the mutex held.
+    #
+    # @return [void]
+    # @api private
+    def wait_until_closed
+      until @state == :closed
+        abandon_drain if Thread.pending_interrupt?
+        condition_variable.wait(mutex, INTERRUPT_POLL_INTERVAL)
+      end
+    end
+
+    # Make the close deadline now and tell the monitoring thread, once
+    #
+    # The monitoring thread may be anywhere in its drain, including asleep
+    # until the old deadline, so a byte on the wake pipe ends its wait. It
+    # then reads the new deadline and stops draining.
+    #
+    # Call with the mutex held and the state not yet `:closed`. The wake fds
+    # are open then, for the reason given in {#wake_monitoring_thread}.
+    #
+    # @return [void]
+    # @api private
+    def abandon_drain
+      return if @drain_abandoned
+
+      @drain_abandoned = true
+      @close_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      wake_writer.write('.')
+    end
+
+    # Close the destination, once, and take this pipe off the list of open instances
+    #
+    # The pipe comes off the list even when closing the destination raises:
+    # nothing more can be done for it, and {#close} called again must not
+    # close the destination a second time.
+    #
+    # @return [void]
+    # @api private
+    def close_destination_and_untrack
+      already_closed = mutex.synchronize { @destination_closed.tap { @destination_closed = true } }
+      destination.close unless already_closed
+    ensure
+      self.class.remove_open_instance(self)
     end
 
     # Wake the monitoring thread from its wait for pipe data, once
     #
-    # The wake pipe is a one-shot signal, not a reusable channel, so the
-    # monitoring thread never needs to drain it (its loop never continues past
-    # this wakeup). The flag is set after the write: a caller unwound between
-    # the two writes a second byte the next time, which nothing reads.
+    # This byte ends the monitoring thread's wait for pipe data. Its loop
+    # never continues past this wakeup, so it does not read the byte there;
+    # the drain discards it the first time it waits on the wake pipe. The
+    # flag is set after the write: a caller unwound between the two writes a
+    # second byte the next time, which is discarded the same way.
     #
     # Call with the mutex held and the state `:closing`. The write then needs
     # no rescue: the monitoring thread closes the wake fds only after it
@@ -672,7 +779,7 @@ module ProcessExecuter
       close_pipe_and_record_exception
       mutex.synchronize do
         @state = :closed
-        condition_variable.signal
+        condition_variable.broadcast
       end
       close_wake_pipe
     end
@@ -774,9 +881,11 @@ module ProcessExecuter
     # is recorded only when the expired deadline abandons unread data or a
     # still-open write fd.
     #
-    # There is no need to poll: nothing outside this loop can end it, so each
-    # wait sleeps until the pipe has data or reaches EOF (both wake
-    # `wait_readable`), bounded by the time remaining before the deadline.
+    # There is no need to poll: each wait sleeps until the pipe has data or
+    # reaches EOF, bounded by the time remaining before the deadline. One
+    # thing outside this loop can end a wait early: {#close} moving the
+    # deadline to now because its caller was interrupted, which it announces
+    # with a byte on the wake pipe. The deadline is read again on every pass.
     #
     # The deadline bounds only the waits for pipe data or EOF. A call to
     # {#write_data} runs the destination's `#write`, which is arbitrary user
@@ -799,8 +908,33 @@ module ProcessExecuter
           break
         end
 
-        data == :wait_readable ? pipe_reader.wait_readable(remaining_time) : write_data(data)
+        data == :wait_readable ? wait_for_pipe_data_or_wake(remaining_time) : write_data(data)
       end
+    end
+
+    # Sleep until the pipe or the wake pipe is readable, or the time is up
+    #
+    # The pipe is readable when it has data and when it reaches EOF.
+    #
+    # A wake byte is discarded as soon as it has ended the wait, so that it
+    # ends one wait and not every wait after it. The first wait of a drain
+    # ends this way, on the byte {#close} woke the monitoring thread with.
+    #
+    # @param remaining_time [Numeric, nil] the seconds to wait at most, or
+    #   `nil` to wait without a time limit
+    # @return [void]
+    # @api private
+    def wait_for_pipe_data_or_wake(remaining_time)
+      readable, = IO.select([pipe_reader, wake_reader], nil, nil, remaining_time)
+      discard_wake_bytes if readable&.include?(wake_reader)
+    end
+
+    # Read and drop whatever is in the wake pipe, without waiting
+    #
+    # @return [void]
+    # @api private
+    def discard_wake_bytes
+      wake_reader.read_nonblock(16, exception: false)
     end
 
     # Close both ends of the internal wake pipe
@@ -824,9 +958,11 @@ module ProcessExecuter
     #   time limit), 0 when the deadline has passed
     # @api private
     def time_remaining_until_close_deadline
-      return nil if @close_deadline.nil?
+      # Under the mutex: #close may move the deadline from another thread
+      close_deadline = mutex.synchronize { @close_deadline }
+      return nil if close_deadline.nil?
 
-      [@close_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max
+      [close_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max
     end
   end
 end

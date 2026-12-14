@@ -59,6 +59,16 @@ module ProcessExecuter
       # already on its way to the caller, and an exception raised from an
       # `ensure` replaces it, a `throw` included.
       #
+      # An exception raised into the caller from another thread (`Thread#raise`,
+      # which `Timeout.timeout` uses) and a `Thread#kill` are held back while
+      # the pipes are created and while they are closed, and let through only
+      # for the spawn and the wait in between. One that arrives in the middle
+      # of closing a pipe would otherwise leave that pipe and the ones after it
+      # open. It is not lost: {MonitoredPipe#close} sees that one is pending
+      # and stops draining, every pipe is closed, and the exception or the kill
+      # is delivered as this method ends, in place of anything this method was
+      # raising. A signal handler that raises or throws is not held back.
+      #
       # 2 includes an unwind that lands after the wait finished and before the
       # body ends. The subprocess has exited by then, so the drain is the one a
       # normal return has.
@@ -86,17 +96,31 @@ module ProcessExecuter
       # @return [ProcessExecuter::Result] The result of the completed subprocess
       #
       def call
-        prepare_call
-        super.tap do
-          log_result
-          raise_errors if options.raise_errors
-          @call_finished = true
+        # Object, not Exception, so that Thread#kill is held back too
+        Thread.handle_interrupt(Object => :never) do
+          prepare_call
+          Thread.handle_interrupt(Object => :immediate) { super.tap { report_result } }
+        ensure
+          close_pipes_and_check_errors
         end
-      ensure
-        close_pipes_and_check_errors
       end
 
       private
+
+      # Log the result and raise the error it calls for
+      #
+      # Also records that the body of {#call} ran to its end.
+      #
+      # @return [void]
+      #
+      # @raise [ProcessExecuter::FailedError, ProcessExecuter::SignaledError, ProcessExecuter::TimeoutError]
+      #   when the `raise_errors` option is set and the command failed
+      #
+      def report_result
+        log_result
+        raise_errors if options.raise_errors
+        @call_finished = true
+      end
 
       # Redirection options to apply on top of the user's options at spawn time
       #
@@ -265,6 +289,12 @@ module ProcessExecuter
       # wait for the subprocess finished. When it did not, the caller is being
       # unwound and the deadline is now: the pipes are closed without waiting
       # for output. See {#call}.
+      #
+      # {#call} holds back exceptions raised into the caller from other threads,
+      # and `Thread#kill`, while this method runs, so the `rescue` here sees
+      # only errors that closing a pipe raised. When one of those interrupts is
+      # pending, each {MonitoredPipe#close} stops draining at once, so every
+      # pipe is closed without waiting for output from then on.
       #
       # Does nothing when a {StandardStreamGuard} already closed every pipe
       # while checking a failed spawn for a leak.
