@@ -144,6 +144,15 @@ module ProcessExecuter
     #
     ABANDONED_DRAIN_GRACE = 1
 
+    # The most times {#close} runs its steps again after they are unwound
+    #
+    # Without a limit, a step that fails the same way on every run would
+    # recurse until the stack overflowed.
+    #
+    # @return [Integer]
+    #
+    MAX_CLOSE_RERUNS = 10
+
     # Create a new monitored pipe
     #
     # Creates an IO.pipe and starts a monitoring thread to read data written to the
@@ -245,16 +254,32 @@ module ProcessExecuter
     #       end
     #     end
     #
-    # `Object` and not `Exception`, so that a `Thread#kill` is held too. A
-    # signal handler that raises or throws is not held back by any of this: it
-    # runs on the main thread whenever the signal arrives.
+    # `Object` and not `Exception`, so that a `Thread#kill` is held too.
+    #
+    # ## When a signal handler unwinds the caller
+    #
+    # A signal handler that raises or throws is not held back by any of the
+    # above: it runs on the main thread whenever the signal arrives, and it can
+    # unwind this method at any point. When it does, the close finishes itself
+    # before the exception or the `throw` goes on to the caller: the drain is
+    # abandoned as if the timeout had expired, and the steps that were left are
+    # run. A handler that unwinds that too starts it again, up to
+    # {MAX_CLOSE_RERUNS} times. So this method ends with the pipe closed,
+    # unless a destination `#write` outlasts {ABANDONED_DRAIN_GRACE}, as
+    # above, or the steps are unwound more than {MAX_CLOSE_RERUNS} times.
+    #
+    # This method cannot be called from a signal handler: taking its lock
+    # raises `ThreadError` there.
+    #
+    # A handler that unwinds the destination's own `#close` has that `#close`
+    # called again on the next run, so a destination should accept a second
+    # `#close`.
     #
     # ## Calling it again
     #
     # This method may be called any number of times, from any thread. A call on
-    # a pipe that is already closed does nothing. A call on a pipe whose
-    # earlier close did not finish, because a signal handler unwound it,
-    # finishes what is left. The destination is closed once.
+    # a pipe that is already closed does nothing. A destination whose `#close`
+    # has returned or raised is not closed again.
     #
     # A call on a pipe that an earlier call gave up on finishes the close when
     # the destination's `#write` has returned, and returns at once when the
@@ -279,14 +304,20 @@ module ProcessExecuter
     #
     def close(timeout: DEFAULT_CLOSE_TIMEOUT)
       # Object, not Exception, so that Thread#kill is held back too
-      Thread.handle_interrupt(Object => :never) do
-        initiate_close_and_wait_until_closed(timeout)
-        # Otherwise the wait gave up: the monitoring thread is still in the destination's #write
-        next unless state == :closed
+      Thread.handle_interrupt(Object => :never) { run_close_steps(timeout) }
+    end
 
-        thread.join
-        close_destination_and_untrack
-      end
+    # Close the pipe with the drain abandoned from the start
+    #
+    # Does what {#close} does once its caller has been interrupted. It is for
+    # a caller that a signal handler is already unwinding, which is how
+    # {Commands::Run} closes its pipes a second time.
+    #
+    # @return [void]
+    # @api private
+    def close_without_draining
+      # Object, not Exception, so that Thread#kill is held back too
+      Thread.handle_interrupt(Object => :never) { run_close_steps(0, abandon: true) }
     end
 
     # Return the write end of the pipe so that data can be written to it
@@ -444,6 +475,22 @@ module ProcessExecuter
     #
     attr_reader :exception
 
+    # The error the destination's `#close` raised when {#close} called it
+    #
+    # {#close} raises this error. {Commands::Run} compares the error a close
+    # raised with this one, to tell it from an exception a signal handler
+    # raised while the pipe was closing.
+    #
+    # @example
+    #   pipe.close
+    #   pipe.destination_close_error #=> nil
+    #
+    # @return [StandardError, nil] the error, or `nil` if none was raised
+    #
+    # @api private
+    #
+    attr_reader :destination_close_error
+
     # Whether {#close} gave up draining the pipe before reaching EOF
     #
     # `true` when the close timeout expired before the pipe reached EOF: some
@@ -598,7 +645,7 @@ module ProcessExecuter
 
       @state = :open
       @truncated = @destination_failed = @destination_closed = @drain_abandoned = false
-      @give_up_at = nil
+      @give_up_at = @destination_close_error = nil
       @thread = start_monitoring_thread
 
       self.class.add_open_instance(self)
@@ -623,6 +670,43 @@ module ProcessExecuter
       @woken = false
     end
 
+    # Run every step of {#close}, and run them again if they are unwound
+    #
+    # The steps are: tell the monitoring thread to close the pipe and wait
+    # until it has, join that thread, close the destination, and take the pipe
+    # off the list of open instances.
+    #
+    # {#close} holds back what other threads send, so only a signal handler
+    # that raises or throws unwinds these steps. The steps are then run again
+    # from the `ensure`, without draining, before the unwind goes on. Each
+    # step does nothing when it is already done. A handler that unwinds the
+    # second run starts a third, and so on for {MAX_CLOSE_RERUNS} runs. After
+    # that the unwind goes on with the steps as they are.
+    #
+    # An error raised by the destination's `#close` is raised once every step
+    # is done, so it does not start another run.
+    #
+    # The last two steps are skipped when the wait gave up on the monitoring
+    # thread: that thread is still inside the destination's `#write`.
+    #
+    # @param timeout [Numeric, nil] seconds to spend draining remaining pipe
+    #   data (see {#close}), or `nil` for no time limit
+    # @param abandon [Boolean] true to abandon the drain whatever the timeout
+    # @param reruns [Integer] the number of earlier runs that were unwound
+    # @return [void]
+    # @api private
+    def run_close_steps(timeout, abandon: false, reruns: 0)
+      initiate_close_and_wait_until_closed(timeout, abandon: abandon)
+      if state == :closed
+        thread.join
+        destination_close_error = close_destination_and_untrack
+      end
+      finished = true
+      raise destination_close_error if destination_close_error
+    ensure
+      run_close_steps(0, abandon: true, reruns: reruns + 1) unless finished || reruns >= MAX_CLOSE_RERUNS
+    end
+
     # Transition the state from `:open` to `:closing` and wait for `:closed`
     #
     # Implements the state-changing half of {#close}: under the mutex, record
@@ -640,15 +724,18 @@ module ProcessExecuter
     #
     # @param timeout [Numeric, nil] seconds to spend draining remaining pipe
     #   data (see {#close}), or `nil` for no time limit
+    # @param abandon [Boolean] true to abandon the drain whatever deadline is
+    #   in force, as when an earlier run of the close steps was unwound
     # @return [void]
     # @api private
-    def initiate_close_and_wait_until_closed(timeout)
+    def initiate_close_and_wait_until_closed(timeout, abandon: false)
       mutex.synchronize do
         if state == :open
           @close_deadline = timeout ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout : nil
           @state = :closing
         end
         wake_monitoring_thread if state == :closing
+        abandon_drain if abandon
         wait_until_closed
       end
     end
@@ -702,18 +789,26 @@ module ProcessExecuter
     # until the old deadline, so a byte on the wake pipe ends its wait. It
     # then reads the new deadline and stops draining.
     #
-    # Call with the mutex held and the state not yet `:closed`. The wake fds
-    # are open then, for the reason given in {#wake_monitoring_thread}.
+    # Does nothing once the pipe is `:closed`: there is no drain to abandon,
+    # and the wake fds may be closed. Before that they are open, for the
+    # reason given in {#wake_monitoring_thread}.
+    #
+    # The flag is set after the write, so that a signal handler that unwinds
+    # the write does not leave the monitoring thread asleep: the next call
+    # writes again.
+    #
+    # Call with the mutex held.
     #
     # @return [void]
     # @api private
     def abandon_drain
-      return if @drain_abandoned
+      return if @drain_abandoned || @state == :closed
 
-      @drain_abandoned = true
       @close_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      @give_up_at = @close_deadline + ABANDONED_DRAIN_GRACE
-      wake_writer.write('.')
+      # Set once, so that a close that is unwound again and again still gives up on time
+      @give_up_at ||= @close_deadline + ABANDONED_DRAIN_GRACE
+      write_wake_byte
+      @drain_abandoned = true
     end
 
     # Close the destination, once, and take this pipe off the list of open instances
@@ -722,11 +817,22 @@ module ProcessExecuter
     # nothing more can be done for it, and {#close} called again must not
     # close the destination a second time.
     #
-    # @return [void]
+    # The destination counts as closed only once its `#close` has returned or
+    # raised a StandardError. A signal handler that unwinds this method before
+    # then leaves the destination to be closed by the next run of the steps.
+    #
+    # @return [StandardError, nil] the error the destination's `#close` raised
     # @api private
     def close_destination_and_untrack
-      already_closed = mutex.synchronize { @destination_closed.tap { @destination_closed = true } }
-      destination.close unless already_closed
+      return nil if mutex.synchronize { @destination_closed }
+
+      begin
+        destination.close
+      rescue StandardError => e
+        @destination_close_error = e
+      end
+      mutex.synchronize { @destination_closed = true }
+      @destination_close_error
     ensure
       self.class.remove_open_instance(self)
     end
@@ -739,18 +845,46 @@ module ProcessExecuter
     # flag is set after the write: a caller unwound between the two writes a
     # second byte the next time, which is discarded the same way.
     #
-    # Call with the mutex held and the state `:closing`. The write then needs
-    # no rescue: the monitoring thread closes the wake fds only after it
-    # publishes `@state = :closed` under the same mutex, so they are still
-    # open.
+    # Call with the mutex held and the state `:closing`. The monitoring thread
+    # closes the wake fds only after it publishes `@state = :closed` under the
+    # same mutex, so they are still open.
     #
     # @return [void]
     # @api private
     def wake_monitoring_thread
       return if @woken
 
-      wake_writer.write('.')
+      write_wake_byte
       @woken = true
+    end
+
+    # Write a byte to the wake pipe, or close its write end if that fails
+    #
+    # Either one ends the monitoring thread's wait: it reads the byte, or it
+    # reads end-of-file, which {#discard_wake_bytes} takes as a close whose
+    # drain is abandoned. So a write that fails does not leave the monitoring
+    # thread asleep, and is not an error for {#close} to raise or to retry.
+    #
+    # The write fails on JRuby when the calling thread is killed during it:
+    # JRuby fails the write with `Errno::EBADF` and closes the write end, even
+    # though the thread is holding interrupts back.
+    #
+    # @return [void]
+    # @api private
+    def write_wake_byte
+      wake_writer.write('.')
+    rescue IOError, SystemCallError
+      close_wake_writer
+    end
+
+    # Close the write end of the wake pipe, whatever state it is in
+    #
+    # @return [void]
+    # @api private
+    def close_wake_writer
+      wake_writer.close unless wake_writer.closed?
+    rescue IOError, SystemCallError
+      nil
     end
 
     # Raise an error if the destination is not compatible with MonitoredPipe
@@ -982,10 +1116,27 @@ module ProcessExecuter
 
     # Read and drop whatever is in the wake pipe, without waiting
     #
+    # End-of-file, or an error, means the write end is gone: {#close} could
+    # not write to it and closed it (see {#write_wake_byte}). No later wake
+    # can arrive then, and the wake pipe would read as ready from now on, so
+    # the close deadline is made now and the drain stops.
+    #
     # @return [void]
     # @api private
     def discard_wake_bytes
-      wake_reader.read_nonblock(16, exception: false)
+      return unless wake_reader.read_nonblock(16, exception: false).nil?
+
+      stop_draining_now
+    rescue IOError, SystemCallError
+      stop_draining_now
+    end
+
+    # Make the close deadline now
+    #
+    # @return [void]
+    # @api private
+    def stop_draining_now
+      mutex.synchronize { @close_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) }
     end
 
     # Close both ends of the internal wake pipe
@@ -999,7 +1150,7 @@ module ProcessExecuter
     # @return [void]
     # @api private
     def close_wake_pipe
-      wake_writer.close unless wake_writer.closed?
+      close_wake_writer
       wake_reader.close unless wake_reader.closed?
     end
 

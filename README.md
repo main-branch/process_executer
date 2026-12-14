@@ -103,14 +103,15 @@ The known exceptions, which arise only on Windows MRI, are recorded in the comme
 
 A call that another thread cuts short, with `Thread#raise` (which `Timeout.timeout`
 uses) or `Thread#kill`, still closes those internal pipes before the exception or the
-kill reaches the caller. It does not wait for output that has not arrived yet.
+kill reaches the caller. So does a call cut short by a signal handler that raises or
+throws. Neither waits for output that has not arrived yet.
 
 Two limits apply to a call that is cut short:
 
 - A pipe whose destination is inside a `#write` gets 1 second
   (`MonitoredPipe::ABANDONED_DRAIN_GRACE`) for that write to return. If the write has
-  not returned by then, the pipe is left open and the exception or the kill goes on
-  to the caller.
+  not returned by then, the pipe is left open and the exception, kill or signal goes
+  on to the caller.
 - A mask the caller set with `Thread.handle_interrupt` does not apply inside the call.
   An exception or kill the caller deferred is delivered during the spawn or the wait,
   and one that arrives while the pipes are closed ends the drain
