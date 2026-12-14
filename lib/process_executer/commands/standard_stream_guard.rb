@@ -25,6 +25,8 @@ module ProcessExecuter
     #
     # * Env, umask, and stdin. They leak the same way through `Process.spawn`,
     #   so this gem leaves the caller no worse off than `Process.spawn` does.
+    #   Ruby 3.4.13 and 4.0.10 restore all three; the README's "Failure
+    #   behavior" section says what a caller on an earlier Ruby is left with.
     # * Ruby's descriptor leak. Each spawn that fails this way leaves open the
     #   two copies Ruby itself made of the descriptors it redirected, and Ruby
     #   code can't find them to close them. After about 4,090 such failures the
