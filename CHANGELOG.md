@@ -5,6 +5,39 @@ All notable changes to the process_executer gem will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.6](https://github.com/main-branch/process_executer/compare/v4.1.5...v4.1.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* Kill and reap an isolated subprocess when the wait is unwound by a throw ([9d81bc1](https://github.com/main-branch/process_executer/commit/9d81bc181e57c057192f22ea39e53fb947837629)), refs [#209](https://github.com/main-branch/process_executer/issues/209)
+* Let a throw or an exception through run without the pipe close timeout ([35eff5c](https://github.com/main-branch/process_executer/commit/35eff5cc83809a1c99f25a437dda0835d66d5ea4)), refs [#241](https://github.com/main-branch/process_executer/issues/241)
+
+
+### Other Changes
+
+* Add a lint:actions task that runs actionlint on the workflows ([b02b16b](https://github.com/main-branch/process_executer/commit/b02b16b032f3a27dd81a934d800afdc0b0dde888))
+* Add a lint:markdown task that checks markdown style with markdownlint ([a12a754](https://github.com/main-branch/process_executer/commit/a12a75440ecf2260431698ba76d42d8746639d9f))
+* Add a lint:markdown-links task that checks markdown links with lychee ([5508dab](https://github.com/main-branch/process_executer/commit/5508dabc2d46dc5011e1036d77e7aea52b5ede5a))
+* Check markdown links in the Lint and Docs job ([612a837](https://github.com/main-branch/process_executer/commit/612a8379b5ac1c940b3f00562bbc896f76871426))
+* Check markdown style in the Lint and Docs job ([0441ab3](https://github.com/main-branch/process_executer/commit/0441ab377fcde8f2c4300a5334a0aea58b457a4c))
+* Clarify spawn failure guarantees ([07e3f37](https://github.com/main-branch/process_executer/commit/07e3f376438ac860ba816dc0302ce7c39b4756eb))
+* Document process failure guarantee ([21c931a](https://github.com/main-branch/process_executer/commit/21c931a8838a40441247ec33c4a0cefae51ac254))
+* Fail the run when a matrix entry fails, and add an All Specs Passed job ([86e34ad](https://github.com/main-branch/process_executer/commit/86e34ad58e191ce9765652b3f6365fca64392d5d))
+* Keep lychee out of vendor/ ([6d82272](https://github.com/main-branch/process_executer/commit/6d822722c95934acb028c151cfc7eb4cf99b9084))
+* Make the markdown files pass markdownlint with the existing config ([17e6d7d](https://github.com/main-branch/process_executer/commit/17e6d7df38055463d738e3c46c2eb2a22d48b935))
+* Move the release workflow's description into a comment ([71d5e74](https://github.com/main-branch/process_executer/commit/71d5e74a8a7734b7eae24c10740366ca18960984))
+* Remove the local Layout/EndOfLine setting ([7136d7f](https://github.com/main-branch/process_executer/commit/7136d7f36125e376169fc6f1092e241e82ddc2b4))
+* Require main_branch_shared_rubocop_config 0.1.4 or later ([b894abb](https://github.com/main-branch/process_executer/commit/b894abbb1894b3ee7686f3cf2fc1249c2fb11c71))
+* Run JRuby on Java 27 in the experimental builds ([c10d001](https://github.com/main-branch/process_executer/commit/c10d00137601a2b2bb55d2d693e2ea0a77ddecff)), refs [#208](https://github.com/main-branch/process_executer/issues/208)
+* Run lint and docs once, and only specs and the gem check on each Ruby ([d198809](https://github.com/main-branch/process_executer/commit/d1988097a69458fa96836fe4d9b2ef1e8fac9f48))
+* Say that timeout_after does not take effect under JRuby on JDK 27 ([de2ee33](https://github.com/main-branch/process_executer/commit/de2ee339728a7fa0b87d03d61aeab3ad41694b4f)), refs [#208](https://github.com/main-branch/process_executer/issues/208)
+* Say what a failed spawn leaves changed on Windows MRI before the Ruby fix ([a9dd9cd](https://github.com/main-branch/process_executer/commit/a9dd9cd0607241763cfc418a53bce9153699b96d)), refs [#205](https://github.com/main-branch/process_executer/issues/205)
+* Show that a caller unwound during run waits out the close timeout ([51ae1d7](https://github.com/main-branch/process_executer/commit/51ae1d79140e14082e369236a5d64faaa06df2f0)), refs [#241](https://github.com/main-branch/process_executer/issues/241)
+* Show that a throw through the wait leaves an isolated subprocess running ([0c8e5d3](https://github.com/main-branch/process_executer/commit/0c8e5d3e0309a93e810c8b42893086b172d15a9c)), refs [#209](https://github.com/main-branch/process_executer/issues/209)
+* Skip the conventional commits check only for release PRs from this repository ([3fc83bd](https://github.com/main-branch/process_executer/commit/3fc83bd9a49d39e89fb03ee7ca658ecf0020d3c1))
+* Use absolute source link for StandardStreamGuard ([031f4fa](https://github.com/main-branch/process_executer/commit/031f4fa44114ef1642952184ce569ee13a193f37))
+
 ## [4.1.5](https://github.com/main-branch/process_executer/compare/v4.1.4...v4.1.5) (2026-12-09)
 
 
