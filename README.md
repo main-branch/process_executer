@@ -101,6 +101,22 @@ left as they were before the call, and are not left pointing at those internal p
 The known exceptions, which arise only on Windows MRI, are recorded in the comment on
 [`StandardStreamGuard`](https://github.com/main-branch/process_executer/blob/main/lib/process_executer/commands/standard_stream_guard.rb).
 
+A call that another thread cuts short, with `Thread#raise` (which `Timeout.timeout`
+uses) or `Thread#kill`, still closes those internal pipes before the exception or the
+kill reaches the caller. It does not wait for output that has not arrived yet.
+
+Two limits apply to a call that is cut short:
+
+- A pipe whose destination is inside a `#write` gets 1 second
+  (`MonitoredPipe::ABANDONED_DRAIN_GRACE`) for that write to return. If the write has
+  not returned by then, the pipe is left open and the exception or the kill goes on
+  to the caller.
+- A mask the caller set with `Thread.handle_interrupt` does not apply inside the call.
+  An exception or kill the caller deferred is delivered during the spawn or the wait,
+  and one that arrives while the pipes are closed ends the drain
+  ([#258](https://github.com/main-branch/process_executer/issues/258)). To keep the
+  mask, make the call in a new thread and join that thread.
+
 Issue [#204](https://github.com/main-branch/process_executer/issues/204) is the first
 application of this guarantee and records the fix, its test results, and Windows details.
 
