@@ -739,9 +739,67 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
 
       let(:closer) { [Thread.new { monitored_pipe.close(timeout: 0) }] }
 
+      it 'should have closed the pipe by the time the exception reached the caller' do
+        expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+
       it 'should close the pipe when close is called again' do
         expect(closer.first.join(5)).to eq(closer.first)
         expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+      end
+    end
+
+    context 'when the byte that wakes the monitoring thread cannot be written' do
+      # What JRuby does when the thread in #close is killed during that write:
+      # the write raises Errno::EBADF, though the thread holds interrupts back.
+      # A copy of the write end is held open so the drain would wait.
+      let(:held_write_end) { monitored_pipe.pipe_writer.dup }
+
+      before do
+        held_write_end
+        # The monitoring thread must already be waiting for pipe data: one that
+        # has not got that far sees the new state without being woken
+        wait_until { monitored_pipe.thread.status == 'sleep' }
+        allow(monitored_pipe.wake_writer).to receive(:write).and_raise(Errno::EBADF)
+      end
+
+      after do
+        held_write_end.close
+        force_close(monitored_pipe)
+      end
+
+      it 'should close the pipe without raising and without waiting for the drain' do
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+        expect { monitored_pipe.close }.not_to raise_error
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 2
+        expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+
+      context 'when closing the write end of the wake pipe raises too' do
+        # JRuby 9.4 and 10.0 close the write end and then raise from #close
+        before do
+          allow(monitored_pipe.wake_writer).to receive(:close).and_wrap_original do |original|
+            original.call
+            raise Errno::EBADF
+          end
+        end
+
+        it 'should close the pipe without raising' do
+          expect { monitored_pipe.close }.not_to raise_error
+          expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+        end
+      end
+
+      context 'when reading the wake pipe raises in the monitoring thread' do
+        before { allow(monitored_pipe.wake_reader).to receive(:read_nonblock).and_raise(IOError) }
+
+        it 'should close the pipe without raising and without recording the error' do
+          expect { monitored_pipe.close }.not_to raise_error
+          expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true, exception: nil)
+        end
       end
     end
 
@@ -1122,15 +1180,164 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
         # so an exception raised by the Thread#join in #close is directed at the
         # calling thread. It must not be mistaken for a destination error: an
         # Interrupt from Ctrl-C must still stop the program.
-        allow(monitored_pipe.thread).to receive(:join).and_raise(Interrupt)
+        raise_once_from_the_join(Interrupt)
 
         expect { monitored_pipe.close }.to raise_error(Interrupt)
         expect(monitored_pipe.exception).to be_nil
       ensure
-        # Leave no open pipe behind: #close raised before untracking the
-        # instance, so without this the suite's assert_no_open_instances hook
-        # fails this example and every example that follows it.
+        # Leave no open pipe behind if #close raised before untracking the
+        # instance: without this the suite's assert_no_open_instances hook
+        # would fail this example and every example that follows it.
         force_close(monitored_pipe)
+      end
+
+      it 'should finish the close before the exception reaches the caller' do
+        # What a signal handler that raises does when it lands in the join
+        raise_once_from_the_join(Interrupt)
+
+        expect { monitored_pipe.close }.to raise_error(Interrupt)
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      ensure
+        force_close(monitored_pipe)
+      end
+
+      # Make the first Thread#join on the monitoring thread raise, and later ones join
+      def raise_once_from_the_join(error_class)
+        raised = false
+        allow(monitored_pipe.thread).to receive(:join).and_wrap_original do |original, *args|
+          next original.call(*args) if raised
+
+          raised = true
+          raise error_class
+        end
+      end
+    end
+
+    # A signal handler that raises runs on the calling thread at any point. A
+    # stub that raises once from the wake write stands in for one, as above.
+    context 'when the close is unwound while the destination is in a #write that does not return' do
+      let(:destination) { blocking_destination }
+
+      before do
+        monitored_pipe.write('output')
+        wait_until { destination.writing? }
+        unwound = false
+        allow(monitored_pipe.wake_writer).to receive(:write).and_wrap_original do |original, *args|
+          next original.call(*args) if unwound
+
+          unwound = true
+          raise Interrupt
+        end
+      end
+
+      after do
+        destination.release
+        wait_until { monitored_pipe.state != :closing }
+        monitored_pipe.close
+      end
+
+      it 'should let the exception through once the grace has passed, and leave the pipe closing' do
+        grace = described_class::ABANDONED_DRAIN_GRACE
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+        expect { monitored_pipe.close }.to raise_error(Interrupt)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be_between(grace * 0.9, grace + 2)
+        expect(monitored_pipe).to have_attributes(state: :closing, truncated?: true)
+        expect(described_class.open_instances).to have_key(monitored_pipe)
+      end
+    end
+
+    context 'when a step of the close fails every time it is run' do
+      before { allow(monitored_pipe.thread).to receive(:join).and_raise(Interrupt) }
+
+      after { force_close(monitored_pipe) }
+
+      it 'should stop running the steps again and raise the error' do
+        expect { monitored_pipe.close }.to raise_error(Interrupt)
+        expect(monitored_pipe.thread).to have_received(:join).exactly(described_class::MAX_CLOSE_RERUNS + 1).times
+      end
+    end
+
+    # A signal handler can unwind the close as the destination's #close starts
+    context 'when the close is unwound as the destination is being closed' do
+      before do
+        attempts = 0
+        allow(monitored_pipe.destination).to receive(:close).and_wrap_original do |original|
+          attempts += 1
+          raise Interrupt if attempts == 1
+
+          original.call
+        end
+      end
+
+      it 'should have closed the destination by the time the exception reached the caller' do
+        expect { monitored_pipe.close }.to raise_error(Interrupt)
+        expect(monitored_pipe.destination).to have_received(:close).twice
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+    end
+
+    context "when the destination's #close raises an error" do
+      let(:destination_close_error) { IOError.new('close failed') }
+
+      before { allow(monitored_pipe.destination).to receive(:close).and_raise(destination_close_error) }
+
+      it 'should raise the error, record it, and not close the destination again' do
+        expect { monitored_pipe.close }.to raise_error(destination_close_error)
+        expect { monitored_pipe.close }.not_to raise_error
+        expect(monitored_pipe.destination_close_error).to equal(destination_close_error)
+        expect(monitored_pipe.destination).to have_received(:close).once
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+    end
+
+    # Taking a lock raises ThreadError in a signal handler, every time
+    context 'when called from a signal handler', if: mri? && !windows? do
+      after { monitored_pipe.close }
+
+      it 'should raise the ThreadError' do
+        raised = nil
+        previous_handler = trap('USR1') do
+          monitored_pipe.close
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          raised = e
+        end
+        Process.kill('USR1', Process.pid)
+        wait_until { raised }
+
+        expect(raised).to be_a(ThreadError)
+      ensure
+        trap('USR1', previous_handler)
+      end
+    end
+  end
+
+  describe '#close_without_draining' do
+    # A copy of the write end is held open, so a #close would wait for the drain
+    let(:held_write_end) { monitored_pipe.pipe_writer.dup }
+
+    before { held_write_end }
+
+    after do
+      held_write_end.close
+      monitored_pipe.close
+    end
+
+    it 'should close the pipe without waiting for the drain' do
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      monitored_pipe.close_without_draining
+
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 2
+      expect(monitored_pipe).to have_attributes(state: :closed, truncated?: true)
+      expect(described_class.open_instances).not_to have_key(monitored_pipe)
+    end
+  end
+
+  describe '#destination_close_error' do
+    context "when the destination's #close has not raised" do
+      it 'is expected to be nil' do
+        monitored_pipe.close
+        expect(monitored_pipe.destination_close_error).to be_nil
       end
     end
   end
