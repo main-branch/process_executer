@@ -18,8 +18,8 @@ Dir.glob('tasks/**/*.rake').each { |r| load r }
 default_tasks = %w[spec]
 # RuboCop raises internal errors when run on TruffleRuby, so skip it there
 default_tasks << 'rubocop' unless RUBY_ENGINE == 'truffleruby'
-# actionlint and shellcheck are not gems, so this aborts with an install hint where
-# either is missing
+# arbitre and shellcheck are not gems, so this aborts with an install hint where either
+# is missing
 default_tasks << 'lint:actions'
 # lychee and markdownlint are not gems either, and their tasks abort the same way
 default_tasks << 'lint:markdown' << 'lint:markdown-links'

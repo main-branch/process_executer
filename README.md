@@ -403,7 +403,7 @@ install` cannot supply them:
 
 | Tool | Version | Used by |
 | --- | --- | --- |
-| [actionlint](https://github.com/rhysd/actionlint/blob/main/docs/install.md) | any | `rake lint:actions` |
+| [arbitre](https://arbitre.jdx.dev/install) | any | `rake lint:actions` |
 | [shellcheck](https://github.com/koalaman/shellcheck#installing) | any | `rake lint:actions` |
 | [markdownlint-cli](https://github.com/igorshubovych/markdownlint-cli#installation) | any | `rake lint:markdown` |
 | [lychee](https://github.com/lycheeverse/lychee#installation) | 0.24.0 or later | `rake lint:markdown-links` |

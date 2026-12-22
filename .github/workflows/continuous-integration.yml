@@ -52,6 +52,11 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # The steps below install the newest release of several tools, so the job's token can
+    # only read.
+    permissions:
+      contents: read
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -77,26 +82,26 @@ jobs:
         if: ${{ !cancelled() }}
         run: bundle exec rake test:gem_docs
 
-      # Lint the workflow files with actionlint. Run the same check locally with:
+      # Lint the workflow files with arbitre, configured in .github/arbitre.yaml. This is
+      # the same command as a local run:
       #
       #     bundle exec rake lint:actions
       #
-      # The runner has shellcheck, which actionlint uses to lint the shell in `run:`
-      # steps.
+      # The runner has shellcheck, which arbitre uses to lint the shell in `run:` steps.
       #
-      # The action downloads the newest actionlint release, which is its default. No
-      # config file here can fall behind a release, so the only cost of tracking the
-      # newest one is that a release which adds a check can fail this job until the
-      # workflow it flagged is fixed. That is cheaper than a pinned checker that goes
-      # out of date unnoticed. To unblock an unrelated PR, pin an exact release with
-      # the `version` input and open an issue to remove the pin. The action does not
-      # verify the download against the release's checksums. pyflakes is off because no
-      # workflow here has a Python step.
+      # arbitre is installed with pipx, which the runner has. The project's own action,
+      # jdx/arbitre, is not used because each of its tags installs one fixed release. No
+      # version is named, which installs the newest release. A release that adds a check
+      # can fail this step until the workflow it flagged is fixed. To unblock an
+      # unrelated PR, name the last good version here (arbitre==<version>) and open an
+      # issue to remove the pin.
+      - name: Install arbitre
+        if: ${{ !cancelled() }}
+        run: pipx install arbitre
+
       - name: Lint GitHub Actions Workflows
         if: ${{ !cancelled() }}
-        uses: raven-actions/actionlint@v2
-        with:
-          pyflakes: false
+        run: bundle exec rake lint:actions
         timeout-minutes: 5
 
       # Check the style of the markdown files with markdownlint, configured in

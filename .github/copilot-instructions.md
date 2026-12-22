@@ -460,8 +460,8 @@ Located in `Rakefile`, which loads the task files in `tasks/`:
   lint, YARD, the dependency audit, and the checks of the built gem
 - SimpleCov for coverage tracking
 - Rubocop for linting
-- `lint:actions` lints `.github/workflows/` with actionlint and shellcheck, which are
-  not gems and must be installed separately
+- `lint:actions` lints `.github/workflows/` with arbitre and shellcheck, which are not
+  gems and must be installed separately; it is configured in `.github/arbitre.yaml`
 - `lint:markdown` checks the style of the tracked markdown files, except
   `CHANGELOG.md`, with markdownlint (the markdownlint-cli package), which is not a gem
   either; it is configured in `.markdownlint.yml`
