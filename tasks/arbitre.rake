@@ -24,8 +24,8 @@ namespace :lint do
     abort 'rake lint:actions found no workflow files under .github/workflows' if workflows.empty?
 
     # Checked first so that a missing shellcheck stops the task before arbitre runs
-    # without it. The version it prints also records which shellcheck was used.
-    ExternalTool.run(%w[shellcheck --version], task: 'lint:actions', install_hint: <<~HINT)
+    # without it. Only the exit status matters, so the version it prints is discarded.
+    ExternalTool.run(%w[shellcheck --version], task: 'lint:actions', quiet: true, install_hint: <<~HINT)
       Install with one of:
         macOS    brew install shellcheck
         Debian   apt install shellcheck
