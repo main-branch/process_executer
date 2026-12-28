@@ -297,11 +297,22 @@ end
 # the FAIL_ON_LOW_COVERAGE environment variable overrides this (simplecov-rspec
 # gives the env var precedence over the fail_on_low_coverage option).
 #
-# Spec files are included in the coverage measurement. Code in spec files that
-# only runs on some platforms is excluded from coverage with `# :nocov:`
-# comments.
+# Spec files are included in the coverage measurement, which shows spec code that
+# no longer runs. Code in spec files that only runs on some platforms is excluded
+# from coverage with `# :nocov:` comments.
 #
-SimpleCov::RSpec.start(list_uncovered_lines: ci_build?, fail_on_low_coverage: mri? && !windows?)
+# Ruby 3.1 runs SimpleCov 0.22 and simplecov-rspec 0.x, which name this option differently.
+simplecov_v1 = Gem.loaded_specs['simplecov'].version >= Gem::Version.new('1.0')
+list_uncovered = simplecov_v1 ? { list_uncovered: ci_build? && :line } : { list_uncovered_lines: ci_build? }
+
+# SimpleCov 1.x skips spec files with this filter. SimpleCov 0.22 measures them.
+spec_files_filter = %r{\A(test|features|spec|autotest)/}
+
+SimpleCov::RSpec.start(**list_uncovered, fail_on_low_coverage: mri? && !windows?) do
+  next unless simplecov_v1
+
+  remove_filter(spec_files_filter) || raise('SimpleCov no longer has the filter that skips spec files')
+end
 
 # Make sure to require your project AFTER starting SimpleCov
 #
