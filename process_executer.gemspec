@@ -71,9 +71,11 @@ Gem::Specification.new do |spec|
   spec.add_development_dependency 'rspec', '~> 3.13'
   spec.add_development_dependency 'rubocop', '~> 1.66'
   spec.add_development_dependency 'semverify', '~> 0.3'
-  spec.add_development_dependency 'simplecov', '~> 0.22'
+  # The ranges span two major versions because SimpleCov 1.x needs Ruby 3.2 or later
+  # and this gem supports Ruby 3.1. Bundler picks the newest release the Ruby allows.
+  spec.add_development_dependency 'simplecov', '>= 0.22', '< 2'
   spec.add_development_dependency 'simplecov-lcov', '~> 0.8'
-  spec.add_development_dependency 'simplecov-rspec', '~> 0.3'
+  spec.add_development_dependency 'simplecov-rspec', '>= 0.3', '< 2'
 
   unless RUBY_PLATFORM == 'java'
     spec.add_development_dependency 'irb', '~> 1.6'
