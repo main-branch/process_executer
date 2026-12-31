@@ -15,7 +15,6 @@ RSpec.describe ProcessExecuter::Options::SpawnWithTimeoutOptions do
           unsetenv_others: :not_set,
           pgroup: :not_set,
           new_pgroup: :not_set,
-          rlimit_resourcename: :not_set,
           umask: :not_set,
           close_others: :not_set,
           chdir: :not_set,

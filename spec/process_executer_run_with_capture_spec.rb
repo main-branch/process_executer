@@ -574,6 +574,14 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # JRuby and TruffleRuby do not support rlimit options in Process.spawn
+    context 'when an rlimit option is given', if: mri? && !windows? do
+      it 'should run the command with that limit' do
+        result = described_class.run_with_capture('sh', '-c', 'ulimit -n', rlimit_nofile: 128)
+        expect(result.stdout).to eq("128\n")
+      end
+    end
+
     # On Windows, MRI applies a spawn's redirections to the calling process and
     # doesn't undo them when a later option fails. That is Ruby Bug #22540, see
     # https://bugs.ruby-lang.org/issues/22540. When the redirections are this
