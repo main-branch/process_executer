@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'timeout'
 require 'tmpdir'
 
 RSpec.describe ProcessExecuter::MonitoredPipe do
@@ -1329,21 +1330,112 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
       end
     end
 
-    # A signal handler can unwind the close as the destination's #close starts
-    context 'when the close is unwound as the destination is being closed' do
-      before do
-        attempts = 0
-        allow(monitored_pipe.destination).to receive(:close).and_wrap_original do |original|
-          attempts += 1
-          raise Interrupt if attempts == 1
+    context 'when the destination is closed' do
+      it "should call the destination's #close on the monitoring thread" do
+        closed_on = nil
+        allow(monitored_pipe.destination).to receive(:close) { closed_on = Thread.current }
+        monitored_pipe.close
 
-          original.call
+        expect(closed_on).to eq(monitored_pipe.thread)
+      end
+    end
+
+    # It is raised in the monitoring thread, where a signal handler never runs,
+    # so it can't be taken for an exception aimed at the caller of #close
+    context "when the destination's #close raises an exception that is not a StandardError" do
+      let(:close_exception) { Interrupt.new('close interrupted') }
+
+      before { allow(monitored_pipe.destination).to receive(:close).and_raise(close_exception) }
+
+      it 'should close the pipe without raising and save the exception to #exception' do
+        expect { monitored_pipe.close }.not_to raise_error
+        expect(monitored_pipe).to have_attributes(state: :closed, exception: close_exception)
+        expect(monitored_pipe.destination).to have_received(:close).once
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+    end
+
+    context "when the destination's #close does not return" do
+      let(:blocked_close) { Queue.new }
+      let(:close_started) { [] }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      # A thread that calls #close, whose value is the error raised into it or :returned
+      let(:closer) do
+        pipe = monitored_pipe
+        error_class = unwinding_error
+        Thread.new do
+          pipe.close.then { :returned }
+        rescue error_class => e
+          e
         end
       end
 
-      it 'should have closed the destination by the time the exception reached the caller' do
-        expect { monitored_pipe.close }.to raise_error(Interrupt)
-        expect(monitored_pipe.destination).to have_received(:close).twice
+      before do
+        queue = blocked_close
+        started = close_started
+        allow(monitored_pipe.destination).to receive(:close) do
+          started << true
+          queue.pop
+        end
+        closer
+        wait_until { close_started.any? }
+      end
+
+      after do
+        blocked_close.close
+        closer.join(5)
+        # A #close called while the pipe is still closing would give up at once
+        wait_until { monitored_pipe.state != :closing }
+        monitored_pipe.close
+      end
+
+      context 'when another thread raises into the caller' do
+        it 'should let the exception through once the grace has passed and leave the pipe closing' do
+          closer.raise(unwinding_error)
+
+          expect(closer.join(described_class::ABANDONED_DRAIN_GRACE + 2)&.value).to be_an(unwinding_error)
+          expect(monitored_pipe).to have_attributes(state: :closing, truncated?: false)
+          expect(described_class.open_instances).to have_key(monitored_pipe)
+        end
+      end
+
+      context 'when another thread kills the caller' do
+        it 'should end the thread once the grace has passed' do
+          closer.kill
+
+          expect(closer.join(described_class::ABANDONED_DRAIN_GRACE + 2)).to eq(closer)
+          expect(closer.value).to be_nil
+        end
+      end
+    end
+
+    context "when the destination's #close limits itself with Timeout.timeout" do
+      let(:blocked_close) { Queue.new }
+
+      # A thread that calls #close, whose value is the error #close raised or :returned
+      let(:closer) do
+        pipe = monitored_pipe
+        Thread.new do
+          pipe.close.then { :returned }
+        rescue Timeout::Error => e
+          e
+        end
+      end
+
+      before do
+        queue = blocked_close
+        allow(monitored_pipe.destination).to receive(:close) { Timeout.timeout(0.1) { queue.pop } }
+      end
+
+      after do
+        blocked_close.close
+        closer.join(5)
+      end
+
+      it 'should raise the Timeout::Error from #close' do
+        expect(closer.join(2)&.value).to be_a(Timeout::Error)
+        expect(monitored_pipe.destination_close_error).to be_a(Timeout::Error)
         expect(described_class.open_instances).not_to have_key(monitored_pipe)
       end
     end

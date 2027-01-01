@@ -565,6 +565,45 @@ RSpec.describe ProcessExecuter do
           expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(1)
         end
       end
+
+      # The monitoring thread closes the destination, so the call gives up on
+      # a #close that does not return as it does on a #write.
+      context "when a destination's #close does not return" do
+        let(:command_leaving_a_pipe_holder) { %w[echo output] }
+        let(:blocked_close) { Queue.new }
+        let(:close_started) { [] }
+        let(:caller_thread) { call_in_a_thread(:run) }
+
+        before do
+          queue = blocked_close
+          started = close_started
+          allow(ProcessExecuter::MonitoredPipe).to receive(:new).and_wrap_original do |original, *args, **kwargs|
+            original.call(*args, **kwargs).tap do |pipe|
+              allow(pipe.destination).to receive(:close) do
+                started << true
+                queue.pop
+              end
+            end
+          end
+        end
+
+        after do
+          blocked_close.close
+          caller_thread.join(5)
+          # A #close called while a pipe is still closing would give up at once
+          sleep 0.01 while ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+        end
+
+        it 'should raise that exception once the grace has passed and leave the pipe open' do
+          caller_thread
+          sleep 0.01 while close_started.empty?
+          caller_thread.raise(unwinding_error)
+
+          expect(caller_thread.join(ProcessExecuter::MonitoredPipe::ABANDONED_DRAIN_GRACE + 2)&.value)
+            .to be_an(unwinding_error)
+          expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(1)
+        end
+      end
     end
 
     context "when the program's own signal handler throws or raises during the call, " \
