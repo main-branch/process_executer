@@ -40,6 +40,9 @@ module ProcessExecuter
       # By default, this method does nothing. Subclasses should override
       # this method if they need to perform cleanup.
       #
+      # {ProcessExecuter::MonitoredPipe} calls this method once, on its
+      # monitoring thread, which is also the thread that calls {#write}.
+      #
       # @return [void]
       def close; end
 

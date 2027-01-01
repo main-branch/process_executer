@@ -38,6 +38,27 @@ else
   def linux? = RUBY_PLATFORM.match?(/linux/)
 end
 
+# A destination for MonitoredPipe whose #write does not return until #release is called
+class BlockingDestination
+  def initialize
+    @release = Queue.new
+    @writing = false
+  end
+
+  def writing? = @writing
+
+  def write(data)
+    @writing = true
+    @release.pop
+    data.bytesize
+  end
+
+  # Every #write returns from now on: popping a closed, empty queue returns nil
+  def release = @release.close
+
+  def close = nil
+end
+
 def ruby_command(code) = [RbConfig.ruby, '-e', code]
 
 # Whether the process is currently running (POSIX only)

@@ -59,6 +59,35 @@ module ProcessExecuter
       # already on its way to the caller, and an exception raised from an
       # `ensure` replaces it, a `throw` included.
       #
+      # An exception raised into the caller from another thread (`Thread#raise`,
+      # which `Timeout.timeout` uses) and a `Thread#kill` are held back while
+      # the pipes are created and while they are closed, and let through only
+      # for the spawn and the wait in between. {MonitoredPipe#initialize} also
+      # lets them through while it builds a pipe's destination, which can open
+      # a file and block there. One that arrives in the middle
+      # of closing a pipe would otherwise leave that pipe and the ones after it
+      # open. It is not lost: {MonitoredPipe#close} sees that one is pending
+      # and stops draining, every pipe is closed, and the exception or the kill
+      # is delivered as this method ends, in place of anything this method was
+      # raising.
+      #
+      # The hold is lifted for the spawn and the wait whatever the caller asked
+      # for. An interrupt that the caller deferred with its own
+      # `Thread.handle_interrupt` is delivered there, because Ruby has no way
+      # to restore the caller's mask. A caller that needs its mask kept can
+      # make the call in a new thread and join that thread.
+      #
+      # One pipe can be left open: a pipe whose destination is in a `#write`
+      # or a `#close` that does not return within
+      # {MonitoredPipe::ABANDONED_DRAIN_GRACE} seconds of the interrupt. See
+      # {MonitoredPipe#close}.
+      #
+      # A signal handler that raises or throws is not held back: it runs on the
+      # main thread whenever the signal arrives. When it unwinds the close, the
+      # pipe being closed finishes its own close and the pipes after it are
+      # closed without draining, before the exception or the `throw` goes on to
+      # the caller. That holds for a handler that raises a `StandardError` too.
+      #
       # 2 includes an unwind that lands after the wait finished and before the
       # body ends. The subprocess has exited by then, so the drain is the one a
       # normal return has.
@@ -86,17 +115,31 @@ module ProcessExecuter
       # @return [ProcessExecuter::Result] The result of the completed subprocess
       #
       def call
-        prepare_call
-        super.tap do
-          log_result
-          raise_errors if options.raise_errors
-          @call_finished = true
+        # Object, not Exception, so that Thread#kill is held back too
+        Thread.handle_interrupt(Object => :never) do
+          prepare_call
+          Thread.handle_interrupt(Object => :immediate) { super.tap { report_result } }
+        ensure
+          close_pipes_and_check_errors
         end
-      ensure
-        close_pipes_and_check_errors
       end
 
       private
+
+      # Log the result and raise the error it calls for
+      #
+      # Also records that the body of {#call} ran to its end.
+      #
+      # @return [void]
+      #
+      # @raise [ProcessExecuter::FailedError, ProcessExecuter::SignaledError, ProcessExecuter::TimeoutError]
+      #   when the `raise_errors` option is set and the command failed
+      #
+      def report_result
+        log_result
+        raise_errors if options.raise_errors
+        @call_finished = true
+      end
 
       # Redirection options to apply on top of the user's options at spawn time
       #
@@ -266,6 +309,15 @@ module ProcessExecuter
       # unwound and the deadline is now: the pipes are closed without waiting
       # for output. See {#call}.
       #
+      # {#call} holds back exceptions raised into the caller from other threads,
+      # and `Thread#kill`, while this method runs, so the `rescue` here sees
+      # only errors that closing a pipe raised. When one of those interrupts is
+      # pending, each {MonitoredPipe#close} stops draining at once, so every
+      # pipe is closed without waiting for output from then on.
+      #
+      # A signal handler that raises or throws is not held back. See
+      # {#close_each_pipe} for what happens when one unwinds the closing.
+      #
       # Does nothing when a {StandardStreamGuard} already closed every pipe
       # while checking a failed spawn for a leak.
       #
@@ -274,12 +326,57 @@ module ProcessExecuter
       def close_pipes
         return nil if @standard_stream_guard&.pipes_closed?
 
+        close_each_pipe(close_timeout)
+      end
+
+      # Close each opened pipe, and close them again if the closing is unwound
+      #
+      # Only a signal handler that raises or throws something other than a
+      # `StandardError` unwinds this method. It starts again from the `ensure`
+      # then, with no time for draining, before the unwind goes on:
+      # {MonitoredPipe#close} does nothing for a pipe that is already closed,
+      # so the second pass closes the pipes the first did not reach. A pass
+      # that is unwound starts another, up to
+      # {MonitoredPipe::MAX_CLOSE_RERUNS} times.
+      #
+      # @param timeout [Numeric] the seconds all the pipes share for draining
+      # @param reruns [Integer] the number of earlier passes that were unwound
+      #
+      # @return [StandardError, nil] the first error raised while closing, or nil if none was raised
+      #
+      def close_each_pipe(timeout, reruns: 0)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        first_close_error = close_pipes_by(deadline, abandon_drain: reruns.positive?)
+        finished = true
+        first_close_error
+      ensure
+        close_each_pipe(0, reruns: reruns + 1) unless finished || reruns >= MonitoredPipe::MAX_CLOSE_RERUNS
+      end
+
+      # Close each opened pipe, giving them all until the deadline to drain
+      #
+      # @param deadline [Float] a time on the monotonic clock
+      # @param abandon_drain [Boolean] true after an unwind: each pipe is closed
+      #   with {MonitoredPipe#close_without_draining}, which also limits the
+      #   wait for a destination `#write` that does not return
+      #
+      # Only an error that a destination's `#close` raised is kept for later. A
+      # StandardError of any other origin was raised by a signal handler while
+      # the pipe was closing, and goes on to the caller as an Interrupt would.
+      # A handler cannot raise inside a destination's `#close`, which runs in
+      # the pipe's monitoring thread.
+      #
+      # @return [StandardError, nil] the first error a destination's `#close`
+      #   raised, or nil if none raised
+      #
+      def close_pipes_by(deadline, abandon_drain:)
         first_close_error = nil
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + close_timeout
         opened_pipes.each_value do |pipe|
           remaining_time = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          pipe.close(timeout: [remaining_time, 0].max)
+          abandon_drain ? pipe.close_without_draining : pipe.close(timeout: [remaining_time, 0].max)
         rescue StandardError => e
+          raise unless e.equal?(pipe.destination_close_error)
+
           first_close_error ||= e
         end
         first_close_error

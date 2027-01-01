@@ -451,6 +451,363 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # The command exits at once and leaves a descendant holding its output, so
+    # the call is closing its pipes -- waiting for output that is still to come
+    # -- when another thread interrupts it. Thread#raise is what Timeout.timeout
+    # uses.
+    context 'when another thread raises into or kills the thread making the call, while the call is closing its pipes',
+            if: !windows? do
+      # Exits with status 1, so the call is raising a FailedError as it closes its pipes
+      let(:command_leaving_a_pipe_holder) { ['sh', '-c', 'sleep 5 & exit 1'] }
+
+      let(:unwinding_error) { Class.new(StandardError) }
+      let(:destination) { StringIO.new }
+
+      after do
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        ProcessExecuter::MonitoredPipe.open_instances.each_key(&:close)
+      end
+
+      # Make the call in a thread of its own and interrupt that thread from this one
+      #
+      # The block is called with the calling thread once one of the call's
+      # pipes is closing.
+      #
+      # @param method_name [Symbol] the ProcessExecuter method to call
+      # @yieldparam caller_thread [Thread] the thread to interrupt
+      # @return [Array(Thread, Float), Array(Thread, nil)] the calling thread,
+      #   whose value is the error the call raised, and the seconds from the
+      #   interrupt until it ended, or nil when it was not interrupted or had
+      #   not ended 5 seconds later
+      def interrupt_during_the_pipe_close(method_name)
+        caller_thread = call_in_a_thread(method_name)
+        return [caller_thread, nil] unless a_pipe_is_closing?
+
+        interrupted_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        yield caller_thread
+        ended = caller_thread.join(5)
+        [caller_thread, ended && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - interrupted_at)]
+      end
+
+      # @return [Thread] a thread whose value is the error the call raised, or
+      #   nil when the thread was killed
+      def call_in_a_thread(method_name)
+        # Read here, not in the thread: reading a memoized helper for the first
+        # time takes a lock, and JRuby evaluates the rescue clause on a kill
+        command = command_leaving_a_pipe_holder
+        error_class = unwinding_error
+        out = destination
+        Thread.new do
+          ProcessExecuter.public_send(method_name, *command, out: out)
+        rescue error_class, ProcessExecuter::Error => e
+          e
+        end
+      end
+
+      # @return [Boolean] false when no pipe was closing 4 seconds from now
+      def a_pipe_is_closing?
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 4
+        until ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+          return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.01
+        end
+        true
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the other thread raises' do
+            it 'should close every pipe and raise that exception, not the FailedError' do
+              caller_thread, elapsed_time = interrupt_during_the_pipe_close(method_name) do |thread|
+                thread.raise(unwinding_error)
+              end
+
+              expect(elapsed_time).to be < 2
+              expect(caller_thread.value).to be_an(unwinding_error)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+
+          context 'when the other thread kills that thread' do
+            it 'should close every pipe and end that thread' do
+              caller_thread, elapsed_time = interrupt_during_the_pipe_close(method_name, &:kill)
+
+              expect(elapsed_time).to be < 2
+              expect(caller_thread.value).to be_nil
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+        end
+      end
+
+      # The monitoring thread can't close the pipe while the destination is
+      # inside a #write, so the call gives up on that pipe after
+      # MonitoredPipe::ABANDONED_DRAIN_GRACE seconds and leaves it open.
+      context 'when the destination is in a #write that does not return' do
+        let(:command_leaving_a_pipe_holder) { %w[echo output] }
+        let(:destination) { BlockingDestination.new }
+
+        after do
+          destination.release
+          # A #close called while a pipe is still closing would give up at once
+          sleep 0.01 while ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+        end
+
+        it 'should raise that exception once the grace has passed and leave the pipe open' do
+          caller_thread, elapsed_time = interrupt_during_the_pipe_close(:run) do |thread|
+            thread.raise(unwinding_error)
+          end
+
+          expect(elapsed_time).to be < ProcessExecuter::MonitoredPipe::ABANDONED_DRAIN_GRACE + 2
+          expect(caller_thread.value).to be_an(unwinding_error)
+          expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(1)
+        end
+      end
+
+      # The monitoring thread closes the destination, so the call gives up on
+      # a #close that does not return as it does on a #write.
+      context "when a destination's #close does not return" do
+        let(:command_leaving_a_pipe_holder) { %w[echo output] }
+        let(:blocked_close) { Queue.new }
+        let(:close_started) { [] }
+        let(:caller_thread) { call_in_a_thread(:run) }
+
+        before do
+          queue = blocked_close
+          started = close_started
+          allow(ProcessExecuter::MonitoredPipe).to receive(:new).and_wrap_original do |original, *args, **kwargs|
+            original.call(*args, **kwargs).tap do |pipe|
+              allow(pipe.destination).to receive(:close) do
+                started << true
+                queue.pop
+              end
+            end
+          end
+        end
+
+        after do
+          blocked_close.close
+          caller_thread.join(5)
+          # A #close called while a pipe is still closing would give up at once
+          sleep 0.01 while ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+        end
+
+        it 'should raise that exception once the grace has passed and leave the pipe open' do
+          caller_thread
+          sleep 0.01 while close_started.empty?
+          caller_thread.raise(unwinding_error)
+
+          expect(caller_thread.join(ProcessExecuter::MonitoredPipe::ABANDONED_DRAIN_GRACE + 2)&.value)
+            .to be_an(unwinding_error)
+          expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(1)
+        end
+      end
+    end
+
+    context "when the program's own signal handler throws or raises during the call, " \
+            'while the call is closing its pipes', if: !windows? && !jruby? do
+      # Exits with status 1, so the call is raising a FailedError as it closes
+      # its pipes, and leaves a descendant holding the output pipe open, so the
+      # close is waiting for the drain when the signal arrives
+      let(:command_leaving_a_pipe_holder) { ['sh', '-c', 'sleep 5 & exit 1'] }
+
+      let(:throwing_handler) { -> { throw :unwound, :thrown } }
+      let(:raising_handler) { -> { raise Interrupt } }
+      let(:handler_error) { Class.new(StandardError) }
+      # The class is read here, not in the handler: reading a memoized helper
+      # for the first time takes a lock, which a signal handler can't do
+      let(:standard_error_handler) { handler_error.then { |error_class| -> { raise error_class } } }
+      let(:destination) { StringIO.new }
+
+      after do
+        # Finishes a close that was left half done, so that a failure here does
+        # not leave an open pipe for the examples that follow
+        ProcessExecuter::MonitoredPipe.open_instances.each_key(&:close)
+      end
+
+      # Make the call and unwind it from a signal handler during the pipe close
+      #
+      # The signal is sent once one of the call's pipes is closing. A call that
+      # ends before then is never signaled. The thread waiting to send the
+      # signal is stopped either way.
+      #
+      # @param handler [Proc] what the signal handler does
+      # @param method_name [Symbol] the ProcessExecuter method to call
+      # @return [Array(Object, Float), Array(Object, nil)] what reached the
+      #   caller (the thrown value or the exception raised) and the seconds
+      #   from the signal until the call ended, or nil when the call ended
+      #   without being signaled
+      def unwind_the_pipe_close_from_a_signal_handler(handler, method_name)
+        previous_handler = trap('USR1') { handler.call }
+        signaler = signal_once_a_pipe_is_closing
+        outcome = outcome_of_calling(method_name)
+        ended_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        signaled_at = signaler.join(1)&.value
+        [outcome, signaled_at && (ended_at - signaled_at)]
+      ensure
+        signaler&.kill&.join
+        trap('USR1', previous_handler)
+      end
+
+      # @return [Thread] a thread whose value is the time the signal was sent
+      def signal_once_a_pipe_is_closing
+        Thread.new do
+          sleep 0.01 until ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+          Process.clock_gettime(Process::CLOCK_MONOTONIC).tap { Process.kill('USR1', Process.pid) }
+        end
+      end
+
+      def outcome_of_calling(method_name)
+        catch(:unwound) do
+          ProcessExecuter.public_send(method_name, *command_leaving_a_pipe_holder, out: destination)
+        end
+      rescue Interrupt, handler_error, ProcessExecuter::Error => e
+        e
+      end
+
+      %i[run run_with_capture].each do |method_name|
+        describe ".#{method_name}" do
+          context 'when the handler throws' do
+            it 'should close every pipe and let the throw reach its catch' do
+              outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(throwing_handler, method_name)
+
+              expect(elapsed_time).to be < 2
+              expect(outcome).to eq(:thrown)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+
+          context 'when the handler raises' do
+            it 'should close every pipe and raise that exception, not the FailedError' do
+              outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(raising_handler, method_name)
+
+              expect(elapsed_time).to be < 2
+              expect(outcome).to be_an(Interrupt)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+
+          context 'when the handler raises a StandardError' do
+            it 'should close every pipe and raise that exception, not the FailedError' do
+              outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(standard_error_handler, method_name)
+
+              expect(elapsed_time).to be < 2
+              expect(outcome).to be_a(handler_error)
+              expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+            end
+          end
+        end
+      end
+
+      context 'when the handler raises a StandardError and the command succeeded' do
+        let(:command_leaving_a_pipe_holder) { ['sh', '-c', 'sleep 5 & exit 0'] }
+
+        it 'should raise that exception, not a ProcessIOError for truncated output' do
+          outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(standard_error_handler, :run)
+
+          expect(elapsed_time).to be < 2
+          expect(outcome).to be_a(handler_error)
+          expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+        end
+      end
+
+      # The monitoring thread can't close the pipe while the destination is
+      # inside a #write, so the call gives up on that pipe after
+      # MonitoredPipe::ABANDONED_DRAIN_GRACE seconds and leaves it open.
+      context 'when the destination is in a #write that does not return' do
+        let(:command_leaving_a_pipe_holder) { %w[echo output] }
+        let(:destination) { BlockingDestination.new }
+
+        after do
+          destination.release
+          # A #close called while a pipe is still closing would give up at once
+          sleep 0.01 while ProcessExecuter::MonitoredPipe.open_instances.each_key.any? { |pipe| pipe.state == :closing }
+        end
+
+        it 'should raise that exception once the grace has passed and leave the pipe open' do
+          outcome, elapsed_time = unwind_the_pipe_close_from_a_signal_handler(raising_handler, :run)
+
+          expect(elapsed_time).to be < ProcessExecuter::MonitoredPipe::ABANDONED_DRAIN_GRACE + 2
+          expect(outcome).to be_an(Interrupt)
+          expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(1)
+        end
+      end
+    end
+
+    # Closing a pipe can't raise the same thing on every try in normal use, so
+    # stubs stand in for a signal handler that raises each time it is tried
+    context 'when closing a pipe is unwound every time it is tried' do
+      let(:pipes) { [] }
+
+      before do
+        allow(ProcessExecuter::MonitoredPipe).to receive(:new).and_wrap_original do |original, *args, **kwargs|
+          original.call(*args, **kwargs).tap do |pipe|
+            pipes << pipe
+            allow(pipe).to receive(:close).and_raise(Interrupt)
+            allow(pipe).to receive(:close_without_draining).and_raise(Interrupt)
+          end
+        end
+      end
+
+      after do
+        pipes.each do |pipe|
+          allow(pipe).to receive(:close).and_call_original
+          pipe.close
+        end
+      end
+
+      it 'should stop closing the pipes again and raise the exception' do
+        expect { ProcessExecuter.run('echo', 'output', out: StringIO.new) }.to raise_error(Interrupt)
+        expect(pipes.first).to(
+          have_received(:close_without_draining).exactly(ProcessExecuter::MonitoredPipe::MAX_CLOSE_RERUNS).times
+        )
+      end
+    end
+
+    # Opening a destination can block: a path that names a FIFO waits for a
+    # reader. A stub that waits on a queue stands in for such an open.
+    context 'when another thread raises into the thread making the call while an output destination is being opened' do
+      let(:blocked_open) { Queue.new }
+      let(:blocked_destination) { StringIO.new }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      before do
+        queue = blocked_open
+        blocked = blocked_destination
+        allow(ProcessExecuter::Destinations).to receive(:factory).and_wrap_original do |original, destination|
+          destination.equal?(blocked) ? queue.pop : original.call(destination)
+        end
+      end
+
+      # The thread making the call, whose value is the error the call raised
+      let(:caller_thread) do
+        error_class = unwinding_error
+        out = blocked_destination
+        Thread.new do
+          Thread.current.report_on_exception = false
+          ProcessExecuter.run('echo', 'output', err: StringIO.new, out: out)
+        rescue error_class => e
+          e
+        end
+      end
+
+      # Ends a call that is still waiting, so that a failure here leaves no thread or pipe behind
+      after do
+        blocked_open.close
+        caller_thread.join(5)
+      end
+
+      it 'should raise that exception and leave no pipe open' do
+        sleep 0.01 until caller_thread.status == 'sleep' || !caller_thread.alive?
+        caller_thread.raise(unwinding_error)
+
+        expect(caller_thread.join(2)&.value).to be_an(unwinding_error)
+        expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+      end
+    end
+
     context 'with a command that times out' do
       let(:command) { 'sleep 1' }
       let(:options) { { timeout_after: 0.01, out: StringIO.new, err: StringIO.new } }
@@ -810,18 +1167,13 @@ RSpec.describe ProcessExecuter do
       let(:out_destination) { StringIO.new }
       let(:close_error) { IOError.new('close failed') }
 
-      # Make the out: pipe raise from #close after it has actually closed
-      # (releasing its monitoring thread, file descriptors, and tracking entry)
-      # so these examples exercise only the cleanup loop in Run#call.
+      # Make closing the out: pipe's destination raise. The pipe has closed by
+      # then (releasing its monitoring thread, file descriptors, and tracking
+      # entry), so these examples exercise only the cleanup loop in Run#call.
       before do
         allow(ProcessExecuter::MonitoredPipe).to receive(:new).and_wrap_original do |original, *args|
           original.call(*args).tap do |pipe|
-            if args.first.equal?(out_destination)
-              allow(pipe).to receive(:close).and_wrap_original do |original_close|
-                original_close.call
-                raise close_error
-              end
-            end
+            allow(pipe.destination).to receive(:close).and_raise(close_error) if args.first.equal?(out_destination)
           end
         end
       end
