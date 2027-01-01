@@ -803,6 +803,30 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
       end
     end
 
+    # Only on JRuby can that write fail by itself. On any other engine an
+    # IOError there was raised by a signal handler, and a stub that raises
+    # once from the write stands in for the handler.
+    context 'when a signal handler raises an IOError during the write that wakes the monitoring thread',
+            unless: jruby? do
+      let(:handler_error) { IOError.new('raised by a signal handler') }
+
+      before do
+        unwound = false
+        allow(monitored_pipe.wake_writer).to receive(:write).and_wrap_original do |original, *args|
+          next original.call(*args) if unwound
+
+          unwound = true
+          raise handler_error
+        end
+      end
+
+      it 'should close the pipe and raise the error in the caller' do
+        expect { monitored_pipe.close }.to raise_error(handler_error)
+        expect(monitored_pipe.state).to eq(:closed)
+        expect(described_class.open_instances).not_to have_key(monitored_pipe)
+      end
+    end
+
     it 'should eventually kill the thread' do
       monitored_pipe.close
 
