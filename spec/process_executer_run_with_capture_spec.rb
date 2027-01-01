@@ -743,11 +743,13 @@ RSpec.describe ProcessExecuter do
       # A scenario that unwinds its call before the wait for the command has
       # finished leaves the command running, and Windows will not delete a file
       # the command still has open. Try again until the command has exited.
+      # On Windows with Ruby 3.1, FileUtils.remove_entry raises Errno::ENOTEMPTY
+      # when the command still has a file open. Later Rubies raise Errno::EACCES.
       after do
         attempts = 0
         begin
           FileUtils.remove_entry(tmpdir)
-        rescue Errno::EACCES
+        rescue Errno::EACCES, Errno::ENOTEMPTY
           raise if (attempts += 1) > 50
 
           sleep 0.1
