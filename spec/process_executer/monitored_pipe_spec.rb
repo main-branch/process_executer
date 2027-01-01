@@ -705,6 +705,51 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
         expect(monitored_pipe.thread.join(2)).to eq(monitored_pipe.thread)
       end
     end
+
+    # Building the destination can block: Destinations::FilePath opens its file,
+    # and opening a FIFO waits for a reader. A stub that waits on a queue stands
+    # in for such an open.
+    context 'when building the destination blocks while interrupts are held' do
+      let(:blocked_open) { Queue.new }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      before do
+        queue = blocked_open
+        allow(ProcessExecuter::Destinations).to receive(:factory) { queue.pop }
+      end
+
+      # A thread that creates a pipe with interrupts held, whose value is the error raised into it
+      let(:creator) do
+        pipe_class = described_class
+        error_class = unwinding_error
+        Thread.new do
+          Thread.current.report_on_exception = false
+          Thread.handle_interrupt(Object => :never) { pipe_class.new(StringIO.new) }
+        rescue error_class => e
+          e
+        end
+      end
+
+      before { wait_until { creator.status == 'sleep' } }
+
+      # Ends a creator that is still waiting, so that a failure here leaves no thread behind
+      after do
+        blocked_open.close
+        creator.join(5)
+      end
+
+      it 'should let an exception raised from another thread end the wait' do
+        creator.raise(unwinding_error)
+
+        expect(creator.join(2)&.value).to be_an(unwinding_error)
+      end
+
+      it 'should let a kill from another thread end the wait' do
+        creator.kill
+
+        expect(creator.join(2)).to eq(creator)
+      end
+    end
   end
 
   describe '#close' do

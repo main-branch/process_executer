@@ -727,6 +727,48 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # Opening a destination can block: a path that names a FIFO waits for a
+    # reader. A stub that waits on a queue stands in for such an open.
+    context 'when another thread raises into the thread making the call while an output destination is being opened' do
+      let(:blocked_open) { Queue.new }
+      let(:blocked_destination) { StringIO.new }
+      let(:unwinding_error) { Class.new(StandardError) }
+
+      before do
+        queue = blocked_open
+        blocked = blocked_destination
+        allow(ProcessExecuter::Destinations).to receive(:factory).and_wrap_original do |original, destination|
+          destination.equal?(blocked) ? queue.pop : original.call(destination)
+        end
+      end
+
+      # The thread making the call, whose value is the error the call raised
+      let(:caller_thread) do
+        error_class = unwinding_error
+        out = blocked_destination
+        Thread.new do
+          Thread.current.report_on_exception = false
+          ProcessExecuter.run('echo', 'output', err: StringIO.new, out: out)
+        rescue error_class => e
+          e
+        end
+      end
+
+      # Ends a call that is still waiting, so that a failure here leaves no thread or pipe behind
+      after do
+        blocked_open.close
+        caller_thread.join(5)
+      end
+
+      it 'should raise that exception and leave no pipe open' do
+        sleep 0.01 until caller_thread.status == 'sleep' || !caller_thread.alive?
+        caller_thread.raise(unwinding_error)
+
+        expect(caller_thread.join(2)&.value).to be_an(unwinding_error)
+        expect(ProcessExecuter::MonitoredPipe.open_instance_count).to eq(0)
+      end
+    end
+
     context 'with a command that times out' do
       let(:command) { 'sleep 1' }
       let(:options) { { timeout_after: 0.01, out: StringIO.new, err: StringIO.new } }
