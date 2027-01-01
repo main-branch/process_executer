@@ -762,6 +762,8 @@ RSpec.describe ProcessExecuter::MonitoredPipe do
         # has not got that far sees the new state without being woken
         wait_until { monitored_pipe.thread.status == 'sleep' }
         allow(monitored_pipe.wake_writer).to receive(:write).and_raise(Errno::EBADF)
+        # Only on JRuby is a failed write taken for this and not for a signal handler's error
+        allow(monitored_pipe).to receive(:jruby?).and_return(true)
       end
 
       after do

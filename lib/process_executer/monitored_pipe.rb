@@ -858,24 +858,37 @@ module ProcessExecuter
       @woken = true
     end
 
-    # Write a byte to the wake pipe, or close its write end if that fails
+    # Write a byte to the wake pipe, or on JRuby close its write end if that fails
     #
     # Either one ends the monitoring thread's wait: it reads the byte, or it
     # reads end-of-file, which {#discard_wake_bytes} takes as a close whose
-    # drain is abandoned. So a write that fails does not leave the monitoring
-    # thread asleep, and is not an error for {#close} to raise or to retry.
+    # drain is abandoned. So a write that fails on JRuby does not leave the
+    # monitoring thread asleep, and is not an error for {#close} to raise or
+    # to retry.
     #
     # The write fails on JRuby when the calling thread is killed during it:
     # JRuby fails the write with `Errno::EBADF` and closes the write end, even
     # though the thread is holding interrupts back.
+    #
+    # On any other engine the write cannot fail by itself, so an error here
+    # was raised by a signal handler and goes on to the caller. On JRuby such
+    # an error is taken for a failed write.
     #
     # @return [void]
     # @api private
     def write_wake_byte
       wake_writer.write('.')
     rescue IOError, SystemCallError
+      raise unless jruby?
+
       close_wake_writer
     end
+
+    # Whether the engine is JRuby
+    #
+    # @return [Boolean]
+    # @api private
+    def jruby? = RUBY_ENGINE == 'jruby'
 
     # Close the write end of the wake pipe, whatever state it is in
     #
