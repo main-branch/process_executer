@@ -108,8 +108,8 @@ throws. Neither waits for output that has not arrived yet.
 
 Two limits apply to a call that is cut short:
 
-- A pipe whose destination is inside a `#write` gets 1 second
-  (`MonitoredPipe::ABANDONED_DRAIN_GRACE`) for that write to return. If the write has
+- A pipe whose destination is inside a `#write`, or is being closed, gets 1 second
+  (`MonitoredPipe::ABANDONED_DRAIN_GRACE`) for that call to return. If the call has
   not returned by then, the pipe is left open and the exception, kill or signal goes
   on to the caller.
 - A mask the caller set with `Thread.handle_interrupt` does not apply inside the call.
@@ -183,6 +183,9 @@ supports these additional types of destinations:
   - sending command output to custom logging objects that do not have a file descriptor, and
   - processing with a streaming parser to parse and process command output as the
     command runs
+
+  `#write` is called on a thread that `MonitoredPipe` owns, not on the thread that
+  called `ProcessExecuter.run`.
 
 - **Multiple destinations**
 

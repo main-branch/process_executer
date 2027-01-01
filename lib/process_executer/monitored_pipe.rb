@@ -32,6 +32,9 @@ module ProcessExecuter
   #     - processing with a streaming parser to parse and process command output as
   #       the command is running
   #
+  #   `#write` is called on a thread that MonitoredPipe owns, not on the thread
+  #   that created the pipe or called `ProcessExecuter.run`.
+  #
   # - **Multiple Destinations**
   #
   #   MonitoredPipe supports duplicating (or "teeing") output to multiple
@@ -136,8 +139,8 @@ module ProcessExecuter
     # The seconds {#close} waits for the monitoring thread once the drain is abandoned
     #
     # The drain is abandoned when the caller of {#close} is interrupted or
-    # unwound. Only a destination `#write` in progress keeps the monitoring
-    # thread from closing the pipe then, and {#close} gives up on a write that
+    # unwound. Only a destination `#write` or `#close` in progress keeps the
+    # monitoring thread from finishing then, and {#close} gives up on one that
     # takes longer than this.
     #
     # @return [Numeric]
@@ -235,13 +238,13 @@ module ProcessExecuter
     # ends. When the drain stopped short of end-of-file, {#truncated?} returns
     # `true`.
     #
-    # A destination `#write` that is already in progress is not interrupted.
-    # Once the drain is abandoned, this method waits up to
-    # {ABANDONED_DRAIN_GRACE} seconds for that write to return. If the write
+    # A destination `#write` or `#close` that is already in progress is not
+    # interrupted. Once the drain is abandoned, this method waits up to
+    # {ABANDONED_DRAIN_GRACE} seconds for that call to return. If the call
     # has not returned by then, this method gives up and the exception or the
-    # kill is delivered: the state stays `:closing`, the pipe stays in
-    # `MonitoredPipe.open_instances`, the destination is not closed, and
-    # {#truncated?} returns `true`.
+    # kill is delivered: the state stays `:closing` and the pipe stays in
+    # `MonitoredPipe.open_instances`. When the call was a `#write`, the
+    # destination is not closed and {#truncated?} returns `true`.
     #
     # An interrupt that the caller deferred with its own
     # `Thread.handle_interrupt` ends the drain as well. This method cannot
@@ -279,19 +282,19 @@ module ProcessExecuter
     # This method cannot be called from a signal handler: taking its lock
     # raises `ThreadError` there.
     #
-    # A handler that unwinds the destination's own `#close` has that `#close`
-    # called again on the next run, so a destination should accept a second
-    # `#close`.
+    # A handler cannot raise inside the destination's `#close`: the monitoring
+    # thread calls it, and a signal handler runs on the main thread.
     #
     # ## Calling it again
     #
     # This method may be called any number of times, from any thread. A call on
-    # a pipe that is already closed does nothing. A destination whose `#close`
-    # has returned or raised is not closed again.
+    # a pipe that is already closed does nothing. The destination is closed
+    # once, by the monitoring thread, and an error its `#close` raised is
+    # raised by one call to this method only.
     #
     # A call on a pipe that an earlier call gave up on finishes the close when
-    # the destination's `#write` has returned, and returns at once when the
-    # write has not.
+    # the destination's `#write` or `#close` has returned, and returns at once
+    # when it has not.
     #
     # @example
     #   data_collector = StringIO.new
@@ -483,7 +486,7 @@ module ProcessExecuter
     #
     attr_reader :exception
 
-    # The error the destination's `#close` raised when {#close} called it
+    # The error the destination's `#close` raised in the monitoring thread
     #
     # {#close} raises this error. {Commands::Run} compares the error a close
     # raised with this one, to tell it from an exception a signal handler
@@ -652,7 +655,7 @@ module ProcessExecuter
       create_pipes
 
       @state = :open
-      @truncated = @destination_failed = @destination_closed = @drain_abandoned = false
+      @truncated = @destination_failed = @destination_close_error_taken = @drain_abandoned = false
       @give_up_at = @destination_close_error = nil
       @thread = start_monitoring_thread
 
@@ -680,8 +683,8 @@ module ProcessExecuter
 
     # Run every step of {#close}, and run them again if they are unwound
     #
-    # The steps are: tell the monitoring thread to close the pipe and wait
-    # until it has, join that thread, close the destination, and take the pipe
+    # The steps are: tell the monitoring thread to close the pipe and the
+    # destination and wait until it has, join that thread, and take the pipe
     # off the list of open instances.
     #
     # {#close} holds back what other threads send, so only a signal handler
@@ -695,7 +698,8 @@ module ProcessExecuter
     # is done, so it does not start another run.
     #
     # The last two steps are skipped when the wait gave up on the monitoring
-    # thread: that thread is still inside the destination's `#write`.
+    # thread: that thread is still inside the destination's `#write` or
+    # `#close`.
     #
     # @param timeout [Numeric, nil] seconds to spend draining remaining pipe
     #   data (see {#close}), or `nil` for no time limit
@@ -707,7 +711,7 @@ module ProcessExecuter
       initiate_close_and_wait_until_closed(timeout, abandon: abandon)
       if state == :closed
         thread.join
-        destination_close_error = close_destination_and_untrack
+        destination_close_error = untrack_and_take_destination_close_error
       end
       finished = true
       raise destination_close_error if destination_close_error
@@ -762,10 +766,10 @@ module ProcessExecuter
     # {#close} at once, and one that misses the monitoring thread's signal
     # still sees the new state at its next check.
     #
-    # Once the drain is abandoned, only a destination `#write` in progress
-    # keeps the monitoring thread from closing the pipe. This wait gives up
+    # Once the drain is abandoned, only a destination `#write` or `#close` in
+    # progress keeps the monitoring thread from finishing. This wait gives up
     # {ABANDONED_DRAIN_GRACE} seconds after the drain was first abandoned, and
-    # records the output as truncated.
+    # records the output as truncated unless the pipe was already drained.
     #
     # Call with the mutex held.
     #
@@ -775,7 +779,8 @@ module ProcessExecuter
       until @state == :closed
         abandon_drain if Thread.pending_interrupt?
         if abandoned_drain_grace_over?
-          @truncated = true
+          # A pipe that is already closed was drained: its destination's #close is what has not returned
+          @truncated = true unless pipe_reader.closed?
           break
         end
 
@@ -819,30 +824,22 @@ module ProcessExecuter
       @drain_abandoned = true
     end
 
-    # Close the destination, once, and take this pipe off the list of open instances
+    # Untrack this pipe and return the destination's close error, once
     #
-    # The pipe comes off the list even when closing the destination raises:
-    # nothing more can be done for it, and {#close} called again must not
-    # close the destination a second time.
-    #
-    # The destination counts as closed only once its `#close` has returned or
-    # raised a StandardError. A signal handler that unwinds this method before
-    # then leaves the destination to be closed by the next run of the steps.
+    # The pipe comes off the list of open instances. The error is returned
+    # to one call only, so that {#close} called again, or from a second
+    # thread, does not raise it a second time.
     #
     # @return [StandardError, nil] the error the destination's `#close` raised
     # @api private
-    def close_destination_and_untrack
-      return nil if mutex.synchronize { @destination_closed }
-
-      begin
-        destination.close
-      rescue StandardError => e
-        @destination_close_error = e
-      end
-      mutex.synchronize { @destination_closed = true }
-      @destination_close_error
-    ensure
+    def untrack_and_take_destination_close_error
       self.class.remove_open_instance(self)
+      mutex.synchronize do
+        next nil if @destination_close_error_taken
+
+        @destination_close_error_taken = true
+        @destination_close_error
+      end
     end
 
     # Wake the monitoring thread from its wait for pipe data, once
@@ -965,10 +962,11 @@ module ProcessExecuter
     # with real parallelism (JRuby, TruffleRuby) an unsynchronized read has no
     # memory barrier and thus no guarantee of seeing the transition.
     #
-    # Before this method returns, state is set to `:closed`. This transition
-    # must happen even if closing the pipe raises, or a thread waiting in
-    # {#close} would block forever, so any exception raised by `#close_pipe` is
-    # saved to {#exception} instead of escaping the `ensure` block.
+    # Before this method returns, the destination is closed and state is set
+    # to `:closed`. This transition must happen even if closing the pipe or
+    # the destination raises, or a thread waiting in {#close} would block
+    # forever, so an exception raised by either is recorded instead of
+    # escaping the `ensure` block.
     #
     # The wake pipe is closed last, after `@state = :closed` is published
     # under the mutex. The loop can also end without ever observing :closing
@@ -983,6 +981,7 @@ module ProcessExecuter
       monitor_pipe until mutex.synchronize { @state } == :closing
     ensure
       close_pipe_and_record_exception
+      close_destination_and_record_error
       mutex.synchronize do
         @state = :closed
         condition_variable.broadcast
@@ -1004,6 +1003,26 @@ module ProcessExecuter
     # @api private
     def close_pipe_and_record_exception
       close_pipe
+    rescue Exception => e # rubocop:disable Lint/RescueException
+      mutex.synchronize { @exception ||= e }
+    end
+
+    # Close the destination, recording what its `#close` raises
+    #
+    # Runs in the monitoring thread, so that the wait {#close} does for this
+    # thread covers a destination `#close` that does not return, and so that
+    # a signal handler, which runs on the main thread, cannot raise inside it.
+    #
+    # A StandardError goes to {#destination_close_error}, for {#close} to
+    # raise. Any other exception goes to {#exception}, like one raised by
+    # pipe cleanup.
+    #
+    # @return [void]
+    # @api private
+    def close_destination_and_record_error
+      destination.close
+    rescue StandardError => e
+      @destination_close_error = e
     rescue Exception => e # rubocop:disable Lint/RescueException
       mutex.synchronize { @exception ||= e }
     end

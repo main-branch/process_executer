@@ -78,16 +78,15 @@ module ProcessExecuter
       # make the call in a new thread and join that thread.
       #
       # One pipe can be left open: a pipe whose destination is in a `#write`
-      # that does not return within {MonitoredPipe::ABANDONED_DRAIN_GRACE}
-      # seconds of the interrupt. See {MonitoredPipe#close}.
+      # or a `#close` that does not return within
+      # {MonitoredPipe::ABANDONED_DRAIN_GRACE} seconds of the interrupt. See
+      # {MonitoredPipe#close}.
       #
       # A signal handler that raises or throws is not held back: it runs on the
       # main thread whenever the signal arrives. When it unwinds the close, the
       # pipe being closed finishes its own close and the pipes after it are
       # closed without draining, before the exception or the `throw` goes on to
-      # the caller. That holds for a handler that raises a `StandardError` too,
-      # unless it lands inside a destination's own `#close`: there it is taken
-      # for an error from closing the destination.
+      # the caller. That holds for a handler that raises a `StandardError` too.
       #
       # 2 includes an unwind that lands after the wait finished and before the
       # body ends. The subprocess has exited by then, so the drain is the one a
@@ -364,6 +363,8 @@ module ProcessExecuter
       # Only an error that a destination's `#close` raised is kept for later. A
       # StandardError of any other origin was raised by a signal handler while
       # the pipe was closing, and goes on to the caller as an Interrupt would.
+      # A handler cannot raise inside a destination's `#close`, which runs in
+      # the pipe's monitoring thread.
       #
       # @return [StandardError, nil] the first error a destination's `#close`
       #   raised, or nil if none raised
