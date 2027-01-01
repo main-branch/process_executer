@@ -158,6 +158,11 @@ module ProcessExecuter
     # Creates an IO.pipe and starts a monitoring thread to read data written to the
     # pipe.
     #
+    # The destination is built with interrupts let through, whatever mask the
+    # caller set with `Thread.handle_interrupt`: an exception raised into the
+    # caller from another thread, or a `Thread#kill`, that the caller deferred
+    # is delivered there. Nothing of the pipe exists yet at that point.
+    #
     # @example
     #   redirection_destination = StringIO.new
     #   pipe = ProcessExecuter::MonitoredPipe.new(redirection_destination)
@@ -180,7 +185,10 @@ module ProcessExecuter
     # @param chunk_size [Integer] the size of the chunks to read from the pipe
     #
     def initialize(redirection_destination, chunk_size: 100_000)
-      @destination = Destinations.factory(redirection_destination)
+      # Building a destination can open a file, and an open can block (a FIFO
+      # with no reader). A caller that holds interrupts back, as Commands::Run
+      # does, must still be able to be interrupted there.
+      @destination = Thread.handle_interrupt(Object => :immediate) { Destinations.factory(redirection_destination) }
       complete_initialization(chunk_size)
     rescue Exception # rubocop:disable Lint/RescueException
       # The destination may hold resources (e.g. the File opened by

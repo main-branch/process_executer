@@ -62,7 +62,9 @@ module ProcessExecuter
       # An exception raised into the caller from another thread (`Thread#raise`,
       # which `Timeout.timeout` uses) and a `Thread#kill` are held back while
       # the pipes are created and while they are closed, and let through only
-      # for the spawn and the wait in between. One that arrives in the middle
+      # for the spawn and the wait in between. {MonitoredPipe#initialize} also
+      # lets them through while it builds a pipe's destination, which can open
+      # a file and block there. One that arrives in the middle
       # of closing a pipe would otherwise leave that pipe and the ones after it
       # open. It is not lost: {MonitoredPipe#close} sees that one is pending
       # and stops draining, every pipe is closed, and the exception or the kill
