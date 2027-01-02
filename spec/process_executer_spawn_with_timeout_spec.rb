@@ -637,6 +637,20 @@ RSpec.describe ProcessExecuter do
       end
     end
 
+    # JRuby and TruffleRuby do not support rlimit options in Process.spawn
+    context 'when an rlimit option is given', if: mri? && !windows? do
+      let(:command) { ['sh', '-c', 'ulimit -n'] }
+      let(:output_writer) { StringIO.new }
+      let(:output_pipe) { ProcessExecuter::MonitoredPipe.new(output_writer) }
+      let(:options_hash) { { out: output_pipe, rlimit_nofile: 128 } }
+
+      it 'should run the command with that limit' do
+        subject
+        output_pipe.close
+        expect(output_writer.string).to eq("128\n")
+      end
+    end
+
     context 'for a command that times out' do
       let(:command) { %w[sleep 1] }
       let(:options_hash) { { timeout_after: 0.01 } }

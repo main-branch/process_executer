@@ -270,7 +270,6 @@ RSpec.shared_examples 'it returns only Process.spawn options' do |**non_spawn_op
     unsetenv_others: true,
     pgroup: 900,
     new_pgroup: true,
-    rlimit_resourcename: [1, 2],
     umask: 0o644,
     close_others: true,
     chdir: '/tmp',

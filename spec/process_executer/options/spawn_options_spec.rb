@@ -15,7 +15,6 @@ RSpec.describe ProcessExecuter::Options::SpawnOptions do
           unsetenv_others: :not_set,
           pgroup: :not_set,
           new_pgroup: :not_set,
-          rlimit_resourcename: :not_set,
           umask: :not_set,
           close_others: :not_set,
           chdir: :not_set
@@ -27,6 +26,14 @@ RSpec.describe ProcessExecuter::Options::SpawnOptions do
       it 'should raise a ProcessExecuter::ArgumentError' do
         expect { described_class.new(unknown: true) }.to(
           raise_error(ProcessExecuter::ArgumentError, 'Unknown option: unknown')
+        )
+      end
+    end
+
+    context 'when an rlimit option for an unknown resource is given' do
+      it 'should raise a ProcessExecuter::ArgumentError' do
+        expect { described_class.new(rlimit_resourcename: 1) }.to(
+          raise_error(ProcessExecuter::ArgumentError, 'Unknown option: rlimit_resourcename')
         )
       end
     end
@@ -111,6 +118,12 @@ RSpec.describe ProcessExecuter::Options::SpawnOptions do
       let(:options_hash) { { out: $stdout, err: $stderr } }
 
       it { is_expected.to eq({ out: $stdout, err: $stderr }) }
+    end
+
+    context 'when an rlimit option is set', if: !windows? do
+      let(:options_hash) { { rlimit_nofile: [64, 128] } }
+
+      it { is_expected.to eq({ rlimit_nofile: [64, 128] }) }
     end
   end
 end

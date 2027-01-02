@@ -25,10 +25,11 @@ module ProcessExecuter
         OptionDefinition.new(:unsetenv_others, default: :not_set),
         OptionDefinition.new(:pgroup, default: :not_set),
         OptionDefinition.new(:new_pgroup, default: :not_set),
-        OptionDefinition.new(:rlimit_resourcename, default: :not_set),
         OptionDefinition.new(:umask, default: :not_set),
         OptionDefinition.new(:close_others, default: :not_set),
-        OptionDefinition.new(:chdir, default: :not_set)
+        OptionDefinition.new(:chdir, default: :not_set),
+        # Ruby defines a Process::RLIMIT_* constant for each resource the platform supports
+        *Process.constants.grep(/\ARLIMIT_/).map { |name| OptionDefinition.new(name.downcase, default: :not_set) }
       ].freeze
 
       # Returns the options to be passed to Process.spawn
